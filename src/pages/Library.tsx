@@ -40,8 +40,9 @@ import {
 import { Modal } from "../components/Modal";
 import { ProfileMenu } from "../components/ProfileMenu";
 import { SettingsScreen } from "../components/SettingsScreen";
+import { MusicTriviaScreen } from "../components/MusicTriviaScreen";
 import { SongRow } from "../components/SongRow";
-import { usePlayer } from "../context/PlayerContext";
+import { usePlayerState } from "../context/PlayerContext";
 
 type LibraryView =
   | {
@@ -108,23 +109,15 @@ export const Library = forwardRef<
     likedSongIds,
     toggleLikedSong,
     isLoadingSongs,
-  } = usePlayer();
+  } = usePlayerState();
 
   const [view, setView] =
     useState<LibraryView>({
       type: "library",
     });
 
-  const [addOpen, setAddOpen] =
-    useState<boolean>(false);
-
   const [createOpen, setCreateOpen] =
     useState<boolean>(false);
-
-  const [
-    playlistActionsOpen,
-    setPlaylistActionsOpen,
-  ] = useState<boolean>(false);
 
   const [
     deleteConfirmOpen,
@@ -147,6 +140,11 @@ export const Library = forwardRef<
   const [
     settingsOpen,
     setSettingsOpen,
+  ] = useState<boolean>(false);
+
+  const [
+    triviaOpen,
+    setTriviaOpen,
   ] = useState<boolean>(false);
 
   const [
@@ -214,12 +212,15 @@ export const Library = forwardRef<
         likedSongActionsOpen ||
         likedRemoveMode ||
         deleteConfirmOpen ||
-        playlistActionsOpen ||
         createOpen ||
-        addOpen ||
         view.type !== "library",
 
       goBack: () => {
+        if (triviaOpen) {
+          setTriviaOpen(false);
+          return;
+        }
+
         if (settingsOpen) {
           setSettingsOpen(false);
           return;
@@ -255,20 +256,9 @@ export const Library = forwardRef<
           return;
         }
 
-        if (playlistActionsOpen) {
-          setPlaylistActionsOpen(false);
-          setSelectedPlaylistId(null);
-          return;
-        }
-
-        if (createOpen) {
+if (createOpen) {
           setName("");
           setCreateOpen(false);
-          return;
-        }
-
-        if (addOpen) {
-          setAddOpen(false);
           return;
         }
 
@@ -300,15 +290,14 @@ export const Library = forwardRef<
       },
     }),
     [
-      addOpen,
       createOpen,
       deleteConfirmOpen,
       likedPlaylistPickerOpen,
       likedRemoveMode,
       likedSongActionsOpen,
-      playlistActionsOpen,
       profileOpen,
       settingsOpen,
+      triviaOpen,
       view.type,
     ]
   );
@@ -726,11 +715,6 @@ export const Library = forwardRef<
     setCreateOpen(false);
   }
 
-  function handleOpenCreateModal(): void {
-    setAddOpen(false);
-    setCreateOpen(true);
-  }
-
   function handleOpenPlaylist(
     playlistId: string
   ): void {
@@ -807,19 +791,6 @@ export const Library = forwardRef<
     playlistId: string
   ): void {
     setSelectedPlaylistId(playlistId);
-    setPlaylistActionsOpen(true);
-  }
-
-  function handleClosePlaylistActions(): void {
-    setPlaylistActionsOpen(false);
-
-    if (!deleteConfirmOpen) {
-      setSelectedPlaylistId(null);
-    }
-  }
-
-  function handleOpenDeleteConfirmation(): void {
-    setPlaylistActionsOpen(false);
     setDeleteConfirmOpen(true);
   }
 
@@ -943,9 +914,6 @@ export const Library = forwardRef<
               Add songs
             </h1>
 
-            <p className="truncate text-xs text-neutral-400">
-              Local Files + Cloudinary
-            </p>
           </div>
 
           <button
@@ -1659,34 +1627,10 @@ export const Library = forwardRef<
 
           {activePlaylistSongs.length ===
           0 ? (
-            <div className="flex min-h-[42vh] flex-col items-center justify-center px-6 text-center">
-              <span className="flex h-16 w-16 items-center justify-center rounded-full bg-white/5">
-                <MusicIcon
-                  size={30}
-                  className="text-neutral-500"
-                />
-              </span>
-
-              <h2 className="mt-4 text-lg font-bold text-white">
+            <div className="flex min-h-[42vh] items-center justify-center px-6 text-center">
+              <h2 className="text-lg font-bold text-white">
                 This playlist is empty
               </h2>
-
-              <p className="mt-2 max-w-xs text-sm leading-6 text-neutral-400">
-                Add songs from Local Files or
-                Cloudinary to get started.
-              </p>
-
-              <button
-                type="button"
-                onClick={() =>
-                  handleOpenAddSongs(
-                    activePlaylist.id
-                  )
-                }
-                className="mt-5 rounded-full bg-white px-6 py-2.5 text-sm font-bold text-black transition active:scale-95"
-              >
-                Add songs
-              </button>
             </div>
           ) : (
             <>
@@ -1770,18 +1714,7 @@ export const Library = forwardRef<
           selectedPlaylist={
             selectedPlaylist
           }
-          playlistActionsOpen={
-            playlistActionsOpen
-          }
-          deleteConfirmOpen={
-            deleteConfirmOpen
-          }
-          onCloseActions={
-            handleClosePlaylistActions
-          }
-          onOpenDelete={
-            handleOpenDeleteConfirmation
-          }
+          deleteConfirmOpen={deleteConfirmOpen}
           onCloseDelete={
             handleCloseDeleteConfirmation
           }
@@ -1915,7 +1848,7 @@ export const Library = forwardRef<
         <motion.button
           type="button"
           onClick={() =>
-            setAddOpen(true)
+            setCreateOpen(true)
           }
           whileTap={{
             scale: 0.86,
@@ -2218,49 +2151,13 @@ export const Library = forwardRef<
       </div>
 
       <Modal
-        open={addOpen}
-        onClose={() =>
-          setAddOpen(false)
-        }
-        labelledBy="library-add-title"
-      >
-        <div className="mx-auto mb-4 h-1 w-10 rounded-full bg-white/20" />
-
-        <h2
-          id="library-add-title"
-          className="mb-3 text-lg font-bold text-white"
-        >
-          Add
-        </h2>
-
-        <button
-          type="button"
-          onClick={
-            handleOpenCreateModal
-          }
-          className="flex w-full items-center gap-3 rounded-lg px-2 py-3.5 text-left transition-colors hover:bg-white/5 active:bg-white/10"
-        >
-          <span className="flex h-10 w-10 items-center justify-center rounded-full bg-white/10">
-            <PlusIcon
-              size={22}
-              className="text-white"
-            />
-          </span>
-
-          <span className="text-sm font-semibold text-white">
-            Create playlist
-          </span>
-        </button>
-      </Modal>
-
-      <Modal
         open={createOpen}
         onClose={
           handleCloseCreateModal
         }
         variant="center"
         labelledBy="create-playlist-title"
-        keyboardAvoiding
+        keyboardAvoiding={false}
       >
         <h2
           id="create-playlist-title"
@@ -2319,19 +2216,8 @@ export const Library = forwardRef<
         selectedPlaylist={
           selectedPlaylist
         }
-        playlistActionsOpen={
-          playlistActionsOpen
-        }
-        deleteConfirmOpen={
-          deleteConfirmOpen
-        }
-        onCloseActions={
-          handleClosePlaylistActions
-        }
-        onOpenDelete={
-          handleOpenDeleteConfirmation
-        }
-        onCloseDelete={
+          deleteConfirmOpen={deleteConfirmOpen}
+          onCloseDelete={
           handleCloseDeleteConfirmation
         }
         onDelete={
@@ -2347,6 +2233,10 @@ export const Library = forwardRef<
           setProfileOpen(false);
           setSettingsOpen(true);
         }}
+        onOpenTrivia={() => {
+          setProfileOpen(false);
+          setTriviaOpen(true);
+        }}
       />
 
       <AnimatePresence>
@@ -2354,6 +2244,16 @@ export const Library = forwardRef<
           <SettingsScreen
             onBack={() =>
               setSettingsOpen(false)
+            }
+          />
+        ) : null}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {triviaOpen ? (
+          <MusicTriviaScreen
+            onBack={() =>
+              setTriviaOpen(false)
             }
           />
         ) : null}
@@ -2370,102 +2270,60 @@ interface PlaylistModalsProps {
       }
     | null;
 
-  playlistActionsOpen: boolean;
   deleteConfirmOpen: boolean;
 
-  onCloseActions: () => void;
-  onOpenDelete: () => void;
   onCloseDelete: () => void;
   onDelete: () => void;
 }
 
 function PlaylistModals({
   selectedPlaylist,
-  playlistActionsOpen,
   deleteConfirmOpen,
-  onCloseActions,
-  onOpenDelete,
   onCloseDelete,
   onDelete,
 }: PlaylistModalsProps) {
   return (
-    <>
-      <Modal
-        open={playlistActionsOpen}
-        onClose={onCloseActions}
-        labelledBy="playlist-actions-title"
+    <Modal
+      open={deleteConfirmOpen}
+      onClose={onCloseDelete}
+      variant="center"
+      labelledBy="delete-playlist-title"
+    >
+      <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-red-500/10 text-red-400">
+        <Trash2Icon size={23} />
+      </div>
+
+      <h2
+        id="delete-playlist-title"
+        className="mt-4 text-center text-xl font-bold text-white"
       >
-        <div className="mx-auto mb-4 h-1 w-10 rounded-full bg-white/20" />
+        Delete playlist?
+      </h2>
 
-        <h2
-          id="playlist-actions-title"
-          className="truncate text-lg font-bold text-white"
+      <p className="mt-2 text-center text-sm leading-6 text-neutral-400">
+        “
+        {selectedPlaylist?.name ??
+          "This playlist"}
+        ” will be permanently removed.
+      </p>
+
+      <div className="mt-7 flex items-center justify-center gap-3">
+        <button
+          type="button"
+          onClick={onCloseDelete}
+          className="rounded-full px-6 py-2.5 text-sm font-bold text-white transition hover:bg-white/10 active:scale-95"
         >
-          {selectedPlaylist?.name ??
-            "Playlist"}
-        </h2>
-
-        <p className="mb-3 mt-1 text-xs text-neutral-400">
-          Playlist options
-        </p>
+          Cancel
+        </button>
 
         <button
           type="button"
-          onClick={onOpenDelete}
-          className="flex w-full items-center gap-3 rounded-lg px-2 py-3.5 text-left text-red-400 transition-colors hover:bg-red-500/10 active:bg-red-500/15"
+          onClick={onDelete}
+          className="rounded-full bg-red-500 px-7 py-2.5 text-sm font-bold text-white transition hover:bg-red-400 active:scale-95"
         >
-          <span className="flex h-10 w-10 items-center justify-center rounded-full bg-red-500/10">
-            <Trash2Icon size={20} />
-          </span>
-
-          <span className="text-sm font-semibold">
-            Delete playlist
-          </span>
+          Delete
         </button>
-      </Modal>
-
-      <Modal
-        open={deleteConfirmOpen}
-        onClose={onCloseDelete}
-        variant="center"
-        labelledBy="delete-playlist-title"
-      >
-        <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-red-500/10 text-red-400">
-          <Trash2Icon size={23} />
-        </div>
-
-        <h2
-          id="delete-playlist-title"
-          className="mt-4 text-center text-xl font-bold text-white"
-        >
-          Delete playlist?
-        </h2>
-
-        <p className="mt-2 text-center text-sm leading-6 text-neutral-400">
-          “
-          {selectedPlaylist?.name ??
-            "This playlist"}
-          ” will be permanently removed.
-        </p>
-
-        <div className="mt-7 flex items-center justify-center gap-3">
-          <button
-            type="button"
-            onClick={onCloseDelete}
-            className="rounded-full px-6 py-2.5 text-sm font-bold text-white transition hover:bg-white/10 active:scale-95"
-          >
-            Cancel
-          </button>
-
-          <button
-            type="button"
-            onClick={onDelete}
-            className="rounded-full bg-red-500 px-7 py-2.5 text-sm font-bold text-white transition hover:bg-red-400 active:scale-95"
-          >
-            Delete
-          </button>
-        </div>
-      </Modal>
-    </>
+      </div>
+    </Modal>
   );
 }
