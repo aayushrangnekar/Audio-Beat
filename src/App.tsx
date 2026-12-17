@@ -1,4 +1,6 @@
 import React, {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useRef,
@@ -22,7 +24,7 @@ import { Toaster } from "sonner";
 
 import {
   PlayerProvider,
-  usePlayer,
+  usePlayerState,
 } from "./context/PlayerContext";
 
 import { AudioPlayer } from "./plugins/AudioPlayer";
@@ -38,7 +40,6 @@ import {
 } from "./components/BottomNav";
 
 import { NowPlayingBar } from "./components/NowPlayingBar";
-import { NowPlayingScreen } from "./components/NowPlayingScreen";
 import {
   closeConnectedDevicesOverlay,
   isConnectedDevicesOverlayOpen,
@@ -46,26 +47,80 @@ import {
 import { UsernameSetupModal } from "./components/UsernameSetupModal";
 import { LaunchScreen } from "./components/LaunchScreen";
 
+import { WrappedProvider } from "./wrapped/Integration";
 import { Home } from "./pages/Home";
 
 import type {
   HomeHandle,
 } from "./pages/Home";
 
-import { Search } from "./pages/Search";
-import { Albums } from "./pages/Albums";
 
 import type {
   AlbumsHandle,
 } from "./pages/Albums";
 
-import { Library } from "./pages/Library";
 
 import type {
   LibraryHandle,
 } from "./pages/Library";
 
-import { LocalFiles } from "./pages/LocalFiles";
+
+// Share the same import promise between idle preloading and on-demand loading.
+function preloadable<T extends React.ComponentType<any>>(loader: () => Promise<{ default: T }>) {
+  let pending: Promise<{ default: T }> | undefined;
+  let resolved: T | undefined;
+  const load = () => {
+    if (!pending) {
+      pending = loader().then((module) => {
+        resolved = module.default;
+        return module;
+      }).catch((error) => {
+        pending = undefined;
+        throw error;
+      });
+    }
+    return pending;
+  };
+  const Lazy = lazy(load);
+  return { load, component: () => resolved ?? Lazy };
+}
+
+const playerModule = preloadable(() => import("./components/NowPlayingScreen").then((module) => ({ default: module.NowPlayingScreen })));
+const searchModule = preloadable(() => import("./pages/Search").then((module) => ({ default: module.Search })));
+const albumsModule = preloadable(() => import("./pages/Albums").then((module) => ({ default: module.Albums })));
+const libraryModule = preloadable(() => import("./pages/Library").then((module) => ({ default: module.Library })));
+const localFilesModule = preloadable(() => import("./pages/LocalFiles").then((module) => ({ default: module.LocalFiles })));
+
+// Choose the already-loaded component when possible. Keep that choice stable
+// for the lifetime of each mounted screen, including its imperative ref.
+function Search() {
+  const [Screen] = useState(() => searchModule.component());
+  return <Screen />;
+}
+const Albums = React.forwardRef<AlbumsHandle>(function Albums(_props, ref) {
+  const [Screen] = useState(() => albumsModule.component());
+  return <Screen ref={ref} />;
+});
+const Library = React.forwardRef<LibraryHandle, { onOpenLocalFiles: () => void }>(function Library(props, ref) {
+  const [Screen] = useState(() => libraryModule.component());
+  return <Screen {...props} ref={ref} />;
+});
+function LocalFiles(props: { onBack: () => void }) {
+  const [Screen] = useState(() => localFilesModule.component());
+  return <Screen {...props} />;
+}
+function NowPlayingScreen() {
+  const [Screen] = useState(() => playerModule.component());
+  return <Screen />;
+}
+
+function ScreenLoading() {
+  return (
+    <div role="status" className="flex min-h-[120px] h-full items-center justify-center text-sm text-neutral-400">
+      Loading…
+    </div>
+  );
+}
 
 type LibraryView =
   | "library"
@@ -75,12 +130,17 @@ function AppShell() {
   const [tab, setTab] =
     useState<Tab>("home");
 
+  const [visitedTabs, setVisitedTabs] = useState<Set<Tab>>(() => new Set(["home"]));
+
   const [
     libraryView,
     setLibraryView,
   ] = useState<LibraryView>(
     "library"
   );
+
+  const [settingsOpen, setSettingsOpen] =
+    useState<boolean>(false);
 
   const [
     exitConfirmOpen,
@@ -103,7 +163,13 @@ function AppShell() {
     closePlayer,
     isFullLyricsOpen,
     closeFullLyrics,
-  } = usePlayer();
+  } = usePlayerState();
+
+  const [playerVisited, setPlayerVisited] = useState(isPlayerOpen);
+
+  useEffect(() => {
+    if (isPlayerOpen) setPlayerVisited(true);
+  }, [isPlayerOpen]);
 
   const {
     hasCompletedProfileSetup,
@@ -216,6 +282,56 @@ function AppShell() {
       );
   }, []);
 
+  // Preload only code, never mount hidden screens. Yield between imports
+  // and pause scheduling while the WebView is in the background.
+  useEffect(() => {
+    if (launchVisible || !hasCompletedProfileSetup) return;
+    const queue = [searchModule.load, albumsModule.load, libraryModule.load, playerModule.load, localFilesModule.load];
+    let disposed = false;
+    let running = false;
+    let index = 0;
+    let cancelScheduled: (() => void) | undefined;
+
+    function schedule() {
+      if (disposed || running || cancelScheduled || document.hidden || index >= queue.length) return;
+      const run = () => {
+        cancelScheduled = undefined;
+        if (disposed || document.hidden) return;
+        running = true;
+        const load = queue[index++];
+        void load().catch((error) => {
+          console.warn("Unable to preload screen:", error);
+        }).finally(() => {
+          running = false;
+          schedule();
+        });
+      };
+      if (typeof window.requestIdleCallback === "function") {
+        const id = window.requestIdleCallback(run, { timeout: 1000 });
+        cancelScheduled = () => window.cancelIdleCallback(id);
+      } else {
+        const id = window.setTimeout(run, 150);
+        cancelScheduled = () => window.clearTimeout(id);
+      }
+    }
+
+    function onVisibilityChange() {
+      if (document.hidden) {
+        cancelScheduled?.();
+        cancelScheduled = undefined;
+      } else {
+        schedule();
+      }
+    }
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    schedule();
+    return () => {
+      disposed = true;
+      cancelScheduled?.();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [launchVisible, hasCompletedProfileSetup]);
+
   const handleTabChange =
     useCallback(
       (
@@ -288,6 +404,7 @@ function AppShell() {
           return;
         }
 
+        setVisitedTabs((current) => current.has(nextTab) ? current : new Set([...current, nextTab]));
         setTab(nextTab);
 
         setLibraryView(
@@ -586,6 +703,9 @@ function AppShell() {
           >
             <Home
               ref={homeRef}
+              active={tab === "home" && !isPlayerOpen && !launchVisible && !settingsOpen && !exitConfirmOpen && hasCompletedProfileSetup}
+              settingsOpen={settingsOpen}
+              onSettingsOpenChange={setSettingsOpen}
             />
           </div>
 
@@ -599,7 +719,11 @@ function AppShell() {
                 : "hidden"
             }`}
           >
-            <Search />
+            {visitedTabs.has("search") && (
+              <Suspense fallback={<ScreenLoading />}>
+                <Search />
+              </Suspense>
+            )}
           </div>
 
           <div
@@ -612,11 +736,11 @@ function AppShell() {
                 : "hidden"
             }`}
           >
-            <Albums
-              ref={
-                albumsRef
-              }
-            />
+            {visitedTabs.has("albums") && (
+              <Suspense fallback={<ScreenLoading />}>
+                <Albums ref={albumsRef} />
+              </Suspense>
+            )}
           </div>
 
           <div
@@ -629,38 +753,45 @@ function AppShell() {
                 : "hidden"
             }`}
           >
-            {libraryView ===
-            "library" ? (
-              <Library
-                ref={
-                  libraryRef
-                }
-                onOpenLocalFiles={
-                  openLocalFiles
-                }
-              />
-            ) : (
-              <LocalFiles
-                onBack={
-                  closeLocalFiles
-                }
-              />
+            {visitedTabs.has("library") && (
+              <Suspense fallback={<ScreenLoading />}>
+                {libraryView === "library" ? (
+                  <Library ref={libraryRef} onOpenLocalFiles={openLocalFiles} />
+                ) : (
+                  <LocalFiles onBack={closeLocalFiles} />
+                )}
+              </Suspense>
             )}
           </div>
         </main>
 
-        {currentSong && (
-          <NowPlayingBar />
+        {!isPlayerOpen && (
+          <>
+            {currentSong && (
+              <NowPlayingBar />
+            )}
+
+            {!(tab === "home" && settingsOpen) && (
+              <BottomNav
+                active={tab}
+                onChange={
+                  handleTabChange
+                }
+              />
+            )}
+          </>
         )}
 
-        <BottomNav
-          active={tab}
-          onChange={
-            handleTabChange
-          }
-        />
-
-        <NowPlayingScreen />
+        {(playerVisited || isPlayerOpen) && (
+          <Suspense fallback={isPlayerOpen ? (
+            <div className="absolute inset-0 z-40 flex flex-col items-center justify-center bg-[#121212]">
+              <span role="status" className="text-sm text-neutral-400">Loading…</span>
+              <button type="button" onClick={closePlayer} className="mt-4 rounded-full px-5 py-3 text-sm text-white">Back</button>
+            </div>
+          ) : null}>
+            <NowPlayingScreen />
+          </Suspense>
+        )}
 
         <AnimatePresence>
           {exitConfirmOpen ? (
@@ -780,7 +911,9 @@ export function App() {
       <PlayerProvider>
         <div className="flex h-full w-full items-center justify-center bg-black">
           <div className="relative mx-auto flex h-full max-h-[900px] w-full max-w-[430px] flex-col overflow-hidden bg-[#121212] shadow-2xl sm:h-[900px] sm:rounded-[2.5rem] sm:border-8 sm:border-neutral-900">
-            <AppShell />
+            <WrappedProvider>
+              <AppShell />
+            </WrappedProvider>
 
             <Toaster
               theme="dark"
