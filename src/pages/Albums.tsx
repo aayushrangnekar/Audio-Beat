@@ -3,6 +3,7 @@ import React, {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -36,7 +37,11 @@ import {
 } from "../components/SettingsScreen";
 
 import {
-  usePlayer,
+  MusicTriviaScreen,
+} from "../components/MusicTriviaScreen";
+
+import {
+  usePlayerState,
 } from "../context/PlayerContext";
 
 import type {
@@ -155,7 +160,7 @@ export const Albums =
       playSong,
       isLoadingSongs,
       currentSong,
-    } = usePlayer();
+    } = usePlayerState();
 
     const [
       selectedAlbumId,
@@ -174,6 +179,13 @@ export const Albums =
     const [
       settingsOpen,
       setSettingsOpen,
+    ] = useState<boolean>(
+      false
+    );
+
+    const [
+      triviaOpen,
+      setTriviaOpen,
     ] = useState<boolean>(
       false
     );
@@ -423,12 +435,18 @@ export const Albums =
       ref,
       () => ({
         canGoBack: () =>
+          triviaOpen ||
           settingsOpen ||
           profileOpen ||
           selectedAlbumId !==
             null,
 
         goBack: () => {
+          if (triviaOpen) {
+            setTriviaOpen(false);
+            return;
+          }
+
           if (settingsOpen) {
             setSettingsOpen(
               false
@@ -450,6 +468,7 @@ export const Albums =
         profileOpen,
         selectedAlbumId,
         settingsOpen,
+        triviaOpen,
       ]
     );
 
@@ -477,50 +496,24 @@ export const Albums =
      * and the header Back button because both call
      * closeAlbum().
      */
-    useEffect(() => {
+    useLayoutEffect(() => {
       if (
         selectedAlbumId !== null ||
-        !shouldRestoreScrollRef.current
+        isLoadingSongs ||
+        !shouldRestoreScrollRef.current ||
+        !albumGridRef.current
       ) {
         return;
       }
 
-      shouldRestoreScrollRef.current =
-        false;
+      const scrollContainer =
+        savedScrollContainerRef.current?.isConnected
+          ? savedScrollContainerRef.current
+          : findScrollContainer(albumGridRef.current);
 
-      let secondFrame = 0;
-
-      const firstFrame =
-        window.requestAnimationFrame(
-          () => {
-            secondFrame =
-              window.requestAnimationFrame(
-                () => {
-                  const scrollContainer =
-                    savedScrollContainerRef.current ??
-                    findScrollContainer(
-                      albumGridRef.current
-                    );
-
-                  scrollContainer.scrollTop =
-                    savedScrollTopRef.current;
-                }
-              );
-          }
-        );
-
-      return () => {
-        window.cancelAnimationFrame(
-          firstFrame
-        );
-
-        if (secondFrame) {
-          window.cancelAnimationFrame(
-            secondFrame
-          );
-        }
-      };
-    }, [selectedAlbumId]);
+      scrollContainer.scrollTop = savedScrollTopRef.current;
+      shouldRestoreScrollRef.current = false;
+    }, [selectedAlbumId, isLoadingSongs]);
 
     const updateActiveAlbumLetter =
       useCallback((): void => {
@@ -587,9 +580,17 @@ export const Albums =
 
       updateActiveAlbumLetter();
 
+      let frame: number | null = null;
+      const onScroll = () => {
+        if (frame !== null) return;
+        frame = requestAnimationFrame(() => {
+          frame = null;
+          updateActiveAlbumLetter();
+        });
+      };
       scrollContainer.addEventListener(
         "scroll",
-        updateActiveAlbumLetter,
+        onScroll,
         {
           passive: true,
         }
@@ -598,8 +599,9 @@ export const Albums =
       return () => {
         scrollContainer.removeEventListener(
           "scroll",
-          updateActiveAlbumLetter
+          onScroll
         );
+        if (frame !== null) cancelAnimationFrame(frame);
       };
     }, [
       groupedAlbums,
@@ -634,23 +636,7 @@ export const Albums =
             block: "start",
           });
 
-          const scrollContainer =
-            albumGridRef.current
-              ?.parentElement;
 
-          if (scrollContainer) {
-            window.setTimeout(
-              () => {
-                scrollContainer.scrollBy({
-                  top: -72,
-                  behavior: "auto",
-                });
-              },
-              dragging
-                ? 0
-                : 120
-            );
-          }
         },
         []
       );
@@ -738,7 +724,7 @@ export const Albums =
                     key={`album-shimmer-${index}`}
                     className="min-w-0"
                   >
-                    <div className="aspect-square w-full rounded-2xl bg-white/10 ring-1 ring-white/[0.05]" />
+                    <div className="mx-auto aspect-square w-full max-w-[150px] rounded-2xl bg-white/10 ring-1 ring-white/[0.05]" />
 
                     <div className="mt-2 flex justify-center">
                       <div className="h-4 w-3/4 rounded bg-white/[0.08]" />
@@ -761,7 +747,7 @@ export const Albums =
           selectedAlbum.artwork
         ) &&
         !failedArtwork.has(
-          selectedAlbum.id
+          JSON.stringify([selectedAlbum.id, selectedAlbum.artwork])
         );
 
       const albumQueue =
@@ -837,7 +823,7 @@ export const Albums =
                     alt=""
                     onError={() =>
                       handleArtworkError(
-                        selectedAlbum.id
+                        JSON.stringify([selectedAlbum.id, selectedAlbum.artwork])
                       )
                     }
                     className="h-full w-full object-cover"
@@ -930,6 +916,7 @@ export const Albums =
      * Main Albums grid.
      */
     return (
+      <>
       <motion.div
         ref={albumGridRef}
         key="albums-grid"
@@ -1043,7 +1030,7 @@ export const Albums =
                               album.artwork
                             ) &&
                             !failedArtwork.has(
-                              album.id
+                              JSON.stringify([album.id, album.artwork])
                             );
 
                           return (
@@ -1060,7 +1047,7 @@ export const Albums =
                               aria-label={`Open album ${album.name}`}
                               className="min-w-0 text-left outline-none transition active:scale-[0.98] focus-visible:ring-2 focus-visible:ring-white/40"
                             >
-                              <div className="relative aspect-square w-full overflow-hidden rounded-2xl bg-white/[0.07] shadow-[0_14px_34px_rgba(0,0,0,0.35)] ring-1 ring-white/[0.06]">
+                              <div className="relative mx-auto aspect-square w-full max-w-[150px] overflow-hidden rounded-2xl bg-white/[0.07] shadow-[0_14px_34px_rgba(0,0,0,0.35)] ring-1 ring-white/[0.06]">
                                 {showArtwork ? (
                                   <img
                                     src={
@@ -1068,9 +1055,10 @@ export const Albums =
                                     }
                                     alt=""
                                     loading="lazy"
+                                    decoding="async"
                                     onError={() =>
                                       handleArtworkError(
-                                        album.id
+                                        JSON.stringify([album.id, album.artwork])
                                       )
                                     }
                                     className="h-full w-full object-cover"
@@ -1108,18 +1096,7 @@ export const Albums =
               )}
             </div>
 
-            <AlphabeticalIndex
-              activeLetter={
-                activeAlbumLetter
-              }
-              availableLetters={
-                availableAlbumLetters
-              }
-              onSelectLetter={
-                handleSelectAlbumLetter
-              }
-              ariaLabel="Albums alphabetical index"
-            />
+
           </>
         )}
 
@@ -1140,6 +1117,10 @@ export const Albums =
               true
             );
           }}
+          onOpenTrivia={() => {
+            setProfileOpen(false);
+            setTriviaOpen(true);
+          }}
         />
 
         <AnimatePresence>
@@ -1153,7 +1134,33 @@ export const Albums =
             />
           ) : null}
         </AnimatePresence>
+
+        <AnimatePresence>
+          {triviaOpen ? (
+            <MusicTriviaScreen
+              onBack={() =>
+                setTriviaOpen(false)
+              }
+            />
+          ) : null}
+        </AnimatePresence>
       </motion.div>
+      {/* Keep the fixed index outside the grid's entrance animation. */}
+      {albums.length > 0 && !profileOpen && !settingsOpen && !triviaOpen && (
+            <AlphabeticalIndex
+              activeLetter={
+                activeAlbumLetter
+              }
+              availableLetters={
+                availableAlbumLetters
+              }
+              onSelectLetter={
+                handleSelectAlbumLetter
+              }
+              ariaLabel="Albums alphabetical index"
+            />
+      )}
+      </>
     );
   });
 
