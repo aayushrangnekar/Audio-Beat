@@ -368,7 +368,7 @@ function createArtworkObjectUrl(
   return objectUrl;
 }
 
-async function resolveAlbumArt(
+async function resolveAlbumArtUnshared(
   albumArt: string | null
 ): Promise<string | null> {
   const remoteUrl =
@@ -435,6 +435,20 @@ async function resolveAlbumArt(
   }
 }
 
+// Share requests for songs with identical album artwork.
+const artworkRequests = new Map<string, Promise<string | null>>();
+function resolveAlbumArt(albumArt: string | null): Promise<string | null> {
+  const url = albumArt?.trim();
+  if (!url) return Promise.resolve(null);
+  const existing = artworkRequests.get(url);
+  if (existing) return existing;
+  const request = resolveAlbumArtUnshared(url).finally(() => {
+    artworkRequests.delete(url);
+  });
+  artworkRequests.set(url, request);
+  return request;
+}
+
 async function hydrateSong(
   song: CloudSong
 ): Promise<CloudSong> {
@@ -457,11 +471,16 @@ async function hydrateSong(
 async function hydrateSongs(
   songs: CloudSong[]
 ): Promise<CloudSong[]> {
-  return Promise.all(
-    songs.map(
-      hydrateSong
-    )
-  );
+  const result = new Array<CloudSong>(songs.length);
+  let cursor = 0;
+  async function worker(): Promise<void> {
+    while (cursor < songs.length) {
+      const index = cursor++;
+      result[index] = await hydrateSong(songs[index]);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(6, songs.length) }, worker));
+  return result;
 }
 
 function searchCatalogue(
