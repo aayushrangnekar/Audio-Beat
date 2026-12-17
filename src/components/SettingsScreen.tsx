@@ -38,6 +38,9 @@ const RECENTLY_PLAYED_AUTO_SCROLL_KEY =
 const TOP_ARTISTS_AUTO_SCROLL_KEY =
   "audio-beat-home-top-artists-auto-scroll";
 
+const SHOW_TURNTABLE_KEY =
+  "audio-beat-home-show-turntable";
+
 const HOME_CAROUSEL_SETTINGS_EVENT =
   "audio-beat-home-carousel-settings-changed";
 
@@ -151,6 +154,10 @@ export function SettingsScreen({
         TOP_ARTISTS_AUTO_SCROLL_KEY,
         true
       )
+  );
+
+  const [showTurntable, setShowTurntable] = useState<boolean>(
+    () => loadBooleanSetting(SHOW_TURNTABLE_KEY, true)
   );
 
   const [
@@ -278,6 +285,11 @@ export function SettingsScreen({
     );
   }
 
+  function handleShowTurntable(value: boolean): void {
+    setShowTurntable(value);
+    saveBooleanSetting(SHOW_TURNTABLE_KEY, value);
+  }
+
   function handleTopArtistsAutoScroll(
     value: boolean
   ): void {
@@ -390,6 +402,16 @@ export function SettingsScreen({
               onChange={
                 handleTopArtistsAutoScroll
               }
+            />
+            <ToggleRow
+              label="Show turntable"
+              description={
+                showTurntable
+                  ? "Rotating vinyl visible on Home"
+                  : "Turntable hidden on Home"
+              }
+              value={showTurntable}
+              onChange={handleShowTurntable}
             />
           </Section>
 
