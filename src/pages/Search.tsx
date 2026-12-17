@@ -1,5 +1,7 @@
 import React, {
   useEffect,
+  useRef,
+  useDeferredValue,
   useMemo,
   useState,
 } from "react";
@@ -21,8 +23,9 @@ import {
 import { LikeToggleButton } from "../components/LikeToggleButton";
 import { ProfileMenu } from "../components/ProfileMenu";
 import { SettingsScreen } from "../components/SettingsScreen";
+import { MusicTriviaScreen } from "../components/MusicTriviaScreen";
 import { SongRow } from "../components/SongRow";
-import { usePlayer } from "../context/PlayerContext";
+import { usePlayerState } from "../context/PlayerContext";
 
 export function Search() {
   const {
@@ -33,7 +36,7 @@ export function Search() {
     addSearch,
     clearSearchHistory,
     isLoadingSongs,
-  } = usePlayer();
+  } = usePlayerState();
 
   const [query, setQuery] =
     useState<string>("");
@@ -61,8 +64,35 @@ export function Search() {
     setSettingsOpen,
   ] = useState<boolean>(false);
 
-  const normalizedQuery =
-    query.trim().toLowerCase();
+  const [
+    triviaOpen,
+    setTriviaOpen,
+  ] = useState<boolean>(false);
+
+  const normalizedQuery = query.trim().toLowerCase();
+  const deferredQuery = useDeferredValue(normalizedQuery);
+  const blurTimer = useRef<number | null>(null);
+  const [failedArtwork, setFailedArtwork] = useState<Set<string>>(() => new Set());
+  function cancelBlur() {
+    if (blurTimer.current !== null) window.clearTimeout(blurTimer.current);
+    blurTimer.current = null;
+  }
+  function focusSearch() {
+    cancelBlur();
+    setFocused(true);
+  }
+  useEffect(() => () => cancelBlur(), []);
+  useEffect(() => {
+    const retry = () => setFailedArtwork(new Set());
+    window.addEventListener("online", retry);
+    return () => window.removeEventListener("online", retry);
+  }, []);
+  const searchableSongs = useMemo(() => songs.map(song => ({
+    song,
+    title: song.title?.toLowerCase() || "",
+    artist: song.artist?.toLowerCase() || "",
+    album: song.album?.toLowerCase() || "",
+  })), [songs]);
 
   useEffect(() => {
     function handleResize(): void {
@@ -95,27 +125,11 @@ export function Search() {
    * sources without a second network request.
    */
   const results = useMemo(() => {
-    if (!normalizedQuery) {
-      return [];
-    }
-
-    return songs.filter((song) => {
-      const title =
-        song.title?.toLowerCase() || "";
-
-      const artist =
-        song.artist?.toLowerCase() || "";
-
-      const album =
-        song.album?.toLowerCase() || "";
-
-      return (
-        title.includes(normalizedQuery) ||
-        artist.includes(normalizedQuery) ||
-        album.includes(normalizedQuery)
-      );
-    });
-  }, [normalizedQuery, songs]);
+    if (!deferredQuery) return [];
+    return searchableSongs.filter(({ title, artist, album }) =>
+      title.includes(deferredQuery) || artist.includes(deferredQuery) || album.includes(deferredQuery)
+    ).map(({ song }) => song);
+  }, [deferredQuery, searchableSongs]);
 
   const resultQueue = useMemo(
     () => results.map((song) => song.id),
@@ -155,7 +169,7 @@ export function Search() {
     );
 
   const playlistResults = useMemo(() => {
-    if (!normalizedQuery) {
+    if (!deferredQuery) {
       return [];
     }
 
@@ -163,9 +177,9 @@ export function Search() {
       playlist.name
         .trim()
         .toLowerCase()
-        .includes(normalizedQuery)
+        .includes(deferredQuery)
     );
-  }, [normalizedQuery, playlists]);
+  }, [deferredQuery, playlists]);
 
   const songsById = useMemo(
     () =>
@@ -228,7 +242,9 @@ export function Search() {
   function handleSearchBlur(): void {
     saveCurrentSearch();
 
-    window.setTimeout(() => {
+    cancelBlur();
+    blurTimer.current = window.setTimeout(() => {
+      blurTimer.current = null;
       setFocused(false);
     }, 150);
   }
@@ -240,7 +256,6 @@ export function Search() {
       return;
     }
 
-    saveCurrentSearch();
     event.currentTarget.blur();
   }
 
@@ -253,7 +268,7 @@ export function Search() {
 
   function handleClearQuery(): void {
     setQuery("");
-    setFocused(true);
+    focusSearch();
   }
 
   return (
@@ -290,9 +305,7 @@ export function Search() {
             onChange={(event) =>
               setQuery(event.target.value)
             }
-            onFocus={() =>
-              setFocused(true)
-            }
+            onFocus={focusSearch}
             onBlur={handleSearchBlur}
             onKeyDown={
               handleSearchKeyDown
@@ -575,12 +588,14 @@ export function Search() {
                                   />
                                 </div>
 
-                                <LikeToggleButton
+                                <div onClick={(event) => event.stopPropagation()}>
+                              <LikeToggleButton
                                   songId={
                                     song.id
                                   }
                                   className="mr-1"
                                 />
+                              </div>
                               </div>
                             );
                           }
@@ -603,7 +618,7 @@ export function Search() {
                   <p className="mt-1 text-xs text-neutral-500">
                     Nothing in your music matches{" "}
                     <span className="font-semibold text-neutral-400">
-                      “{query.trim()}”
+                      “{deferredQuery}”
                     </span>
                     .
                   </p>
@@ -634,7 +649,7 @@ export function Search() {
                       key={`catalogue-shimmer-${index}`}
                       className="min-w-0"
                     >
-                      <div className="relative aspect-square w-full overflow-hidden rounded-2xl bg-white/[0.07] ring-1 ring-white/[0.06]">
+                      <div className="relative mx-auto aspect-square w-full max-w-[150px] overflow-hidden rounded-2xl bg-white/[0.07] ring-1 ring-white/[0.06]">
                         <motion.div
                           className="pointer-events-none absolute inset-y-0 w-32 bg-gradient-to-r from-transparent via-white/[0.10] to-transparent"
                           initial={{
@@ -687,14 +702,19 @@ export function Search() {
                         aria-label={`Play ${song.title}`}
                         className="min-w-0 text-left outline-none transition active:scale-[0.98] focus-visible:ring-2 focus-visible:ring-white/40"
                       >
-                        <div className="relative aspect-square w-full overflow-hidden rounded-2xl bg-white/[0.07] shadow-[0_14px_34px_rgba(0,0,0,0.35)] ring-1 ring-white/[0.06]">
-                          {song.albumArt ? (
+                        <div className="relative mx-auto aspect-square w-full max-w-[150px] overflow-hidden rounded-2xl bg-white/[0.07] shadow-[0_14px_34px_rgba(0,0,0,0.35)] ring-1 ring-white/[0.06]">
+                          {song.albumArt && !failedArtwork.has(song.albumArt) ? (
                             <img
                               src={
                                 song.albumArt
                               }
                               alt=""
                               loading="lazy"
+                              decoding="async"
+                              onError={() => {
+                                const url = song.albumArt;
+                                if (url) setFailedArtwork(current => current.has(url) ? current : new Set([...current, url]));
+                              }}
                               className="h-full w-full object-cover"
                             />
                           ) : (
@@ -740,6 +760,10 @@ export function Search() {
           setProfileOpen(false);
           setSettingsOpen(true);
         }}
+        onOpenTrivia={() => {
+          setProfileOpen(false);
+          setTriviaOpen(true);
+        }}
       />
 
       <AnimatePresence>
@@ -747,6 +771,16 @@ export function Search() {
           <SettingsScreen
             onBack={() =>
               setSettingsOpen(false)
+            }
+          />
+        ) : null}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {triviaOpen ? (
+          <MusicTriviaScreen
+            onBack={() =>
+              setTriviaOpen(false)
             }
           />
         ) : null}
