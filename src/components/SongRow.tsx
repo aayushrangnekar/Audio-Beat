@@ -16,7 +16,7 @@ import {
 import { toast } from "sonner";
 
 import { Modal } from "./Modal";
-import { usePlayer } from "../context/PlayerContext";
+import { usePlayerState } from "../context/PlayerContext";
 
 import type { Song } from "../types";
 
@@ -77,7 +77,7 @@ export function SongRow({
     playlists,
     addSongToPlaylists,
     removeSongFromPlaylist,
-  } = usePlayer();
+  } = usePlayerState();
 
   const [albumArtFailed, setAlbumArtFailed] =
     useState<boolean>(false);
@@ -122,13 +122,16 @@ export function SongRow({
         "Unknown artist");
 
   const availablePlaylists =
-    playlists.filter(
+    playlistPickerOpen ? playlists.filter(
       (playlist) =>
         !playlist.songIds.includes(song.id)
-    );
+    ) : [];
 
   useEffect(() => {
     setAlbumArtFailed(false);
+  }, [song.id, song.albumArt]);
+
+  useEffect(() => {
     setActionsOpen(false);
     setPlaylistPickerOpen(false);
     setSelectedPlaylistIds(new Set());
@@ -477,7 +480,7 @@ export function SongRow({
           </span>
         ) : null}
 
-        <style>
+        {isCurrent && isPlaying && !selectionMode ? <style>
           {`
             @keyframes song-row-equalizer {
               0%,
@@ -506,7 +509,7 @@ export function SongRow({
               }
             }
           `}
-        </style>
+        </style> : null}
       </button>
 
       {/* Song actions bottom sheet */}
