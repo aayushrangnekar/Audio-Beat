@@ -23,6 +23,7 @@ export interface AudioState {
   album?: string;
   albumArt?: string;
   isPrepared: boolean;
+  isBuffering?: boolean;
   isPlaying: boolean;
   position: number;
   duration: number;
@@ -143,6 +144,13 @@ export interface AudioPlayerPlugin {
     listener: (data: {
       isPlaying: boolean;
     }) => void
+  ): Promise<{
+    remove: () => Promise<void>;
+  }>;
+
+  addListener(
+    eventName: "bufferingChanged",
+    listener: (data: { id?: string; isBuffering: boolean }) => void
   ): Promise<{
     remove: () => Promise<void>;
   }>;
