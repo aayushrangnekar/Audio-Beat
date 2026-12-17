@@ -49,9 +49,7 @@ let savedBodyOverflow = "";
 function registerOpenModal(
   modalId: symbol
 ): void {
-  if (
-    openModalStack.length === 0
-  ) {
+  if (openModalStack.length === 0) {
     savedBodyOverflow =
       document.body.style.overflow;
 
@@ -59,9 +57,7 @@ function registerOpenModal(
       "hidden";
   }
 
-  openModalStack.push(
-    modalId
-  );
+  openModalStack.push(modalId);
 }
 
 function unregisterOpenModal(
@@ -79,9 +75,7 @@ function unregisterOpenModal(
     );
   }
 
-  if (
-    openModalStack.length === 0
-  ) {
+  if (openModalStack.length === 0) {
     document.body.style.overflow =
       savedBodyOverflow;
   }
@@ -111,10 +105,24 @@ export function Modal({
       null
     );
 
+  /*
+   * Keyboard offset used by the modal.
+   *
+   * Capacitor gives us the native keyboard height.
+   * visualViewport gives us the actual visible browser
+   * viewport, which is useful as a fallback and can also
+   * correct the offset when the viewport changes.
+   */
   const [
-    keyboardHeight,
-    setKeyboardHeight,
+    keyboardInset,
+    setKeyboardInset,
   ] = useState<number>(0);
+
+  const nativeKeyboardHeight =
+    useRef<number>(0);
+
+  const viewportKeyboardInset =
+    useRef<number>(0);
 
   const previouslyFocusedElement =
     useRef<HTMLElement | null>(
@@ -134,8 +142,8 @@ export function Modal({
 
   /*
    * Keep callback refs current without
-   * reinstalling the keyboard listener
-   * whenever a parent renders.
+   * reinstalling listeners whenever the
+   * parent renders.
    */
   useEffect(() => {
     onCloseRef.current =
@@ -147,12 +155,27 @@ export function Modal({
       dismissible;
   }, [dismissible]);
 
+  /*
+   * Keyboard handling
+   *
+   * Uses BOTH:
+   *
+   * 1. Capacitor Keyboard API
+   * 2. window.visualViewport
+   *
+   * This makes the modal work more reliably across
+   * Android/iOS WebView and normal browser environments.
+   */
   useEffect(() => {
     if (
       !open ||
       !keyboardAvoiding
     ) {
-      setKeyboardHeight(0);
+      setKeyboardInset(0);
+
+      nativeKeyboardHeight.current = 0;
+      viewportKeyboardInset.current = 0;
+
       return;
     }
 
@@ -166,18 +189,24 @@ export function Modal({
 
     let disposed = false;
 
+    /*
+     * --------------------------------------------------
+     * Capacitor keyboard
+     * --------------------------------------------------
+     */
     async function installKeyboardListeners():
       Promise<void> {
       const nextShowListener =
         await Keyboard.addListener(
           "keyboardWillShow",
           (info) => {
-            setKeyboardHeight(
+            nativeKeyboardHeight.current =
               Math.max(
                 0,
                 info.keyboardHeight
-              )
-            );
+              );
+
+            updateCombinedKeyboardInset();
           }
         );
 
@@ -193,7 +222,9 @@ export function Modal({
         await Keyboard.addListener(
           "keyboardWillHide",
           () => {
-            setKeyboardHeight(0);
+            nativeKeyboardHeight.current = 0;
+
+            updateCombinedKeyboardInset();
           }
         );
 
@@ -206,12 +237,83 @@ export function Modal({
         nextHideListener;
     }
 
+    /*
+     * --------------------------------------------------
+     * visualViewport keyboard detection
+     * --------------------------------------------------
+     */
+    const viewport =
+      window.visualViewport;
+
+    function updateViewportKeyboardInset():
+      void {
+      if (!viewport) {
+        viewportKeyboardInset.current = 0;
+        updateCombinedKeyboardInset();
+        return;
+      }
+
+      const nextInset =
+        Math.max(
+          0,
+          window.innerHeight -
+            (
+              viewport.height +
+              viewport.offsetTop
+            )
+        );
+
+      viewportKeyboardInset.current =
+        nextInset;
+
+      updateCombinedKeyboardInset();
+    }
+
+    /*
+     * Use the larger value.
+     *
+     * On native devices Capacitor normally gives
+     * the correct keyboard height.
+     *
+     * visualViewport can still detect cases where
+     * the WebView resizes differently.
+     */
+    function updateCombinedKeyboardInset():
+      void {
+      const nextInset =
+        Math.max(
+          nativeKeyboardHeight.current,
+          viewportKeyboardInset.current
+        );
+
+      setKeyboardInset(
+        nextInset
+      );
+    }
+
+    if (viewport) {
+      updateViewportKeyboardInset();
+
+      viewport.addEventListener(
+        "resize",
+        updateViewportKeyboardInset
+      );
+
+      viewport.addEventListener(
+        "scroll",
+        updateViewportKeyboardInset
+      );
+    }
+
     void installKeyboardListeners();
 
     return () => {
       disposed = true;
 
-      setKeyboardHeight(0);
+      setKeyboardInset(0);
+
+      nativeKeyboardHeight.current = 0;
+      viewportKeyboardInset.current = 0;
 
       if (showListener) {
         void showListener.remove();
@@ -220,12 +322,27 @@ export function Modal({
       if (hideListener) {
         void hideListener.remove();
       }
+
+      if (viewport) {
+        viewport.removeEventListener(
+          "resize",
+          updateViewportKeyboardInset
+        );
+
+        viewport.removeEventListener(
+          "scroll",
+          updateViewportKeyboardInset
+        );
+      }
     };
   }, [
     keyboardAvoiding,
     open,
   ]);
 
+  /*
+   * Focus management + modal stack.
+   */
   useEffect(() => {
     if (!open) {
       return;
@@ -248,7 +365,7 @@ export function Modal({
 
     /*
      * Delay focus very slightly so Framer Motion
-     * can mount the dialog before we search for
+     * can mount the dialog before searching for
      * focusable elements.
      */
     const focusTimer =
@@ -319,8 +436,8 @@ export function Modal({
       event: KeyboardEvent
     ): void {
       /*
-       * When Modal transitions overlap, only
-       * the top-most Modal should respond.
+       * Only the top-most Modal responds
+       * when multiple modals overlap.
        */
       if (
         !isTopModal(
@@ -330,6 +447,9 @@ export function Modal({
         return;
       }
 
+      /*
+       * ESC
+       */
       if (
         event.key ===
         "Escape"
@@ -346,6 +466,9 @@ export function Modal({
         return;
       }
 
+      /*
+       * Focus trapping
+       */
       if (
         event.key !== "Tab"
       ) {
@@ -539,15 +662,20 @@ export function Modal({
     <AnimatePresence>
       {open ? (
         <motion.div
-          className="fixed inset-0 z-50 flex items-end justify-center sm:items-center"
+          className={`fixed inset-0 z-[70] flex justify-center ${
+            isSheet
+              ? "items-end"
+              : "items-center"
+          }`}
           style={{
             paddingBottom:
-              keyboardAvoiding
-                ? keyboardHeight
+              keyboardAvoiding && isSheet
+                ? keyboardInset
                 : 0,
+
             transition:
-              keyboardAvoiding
-                ? "padding-bottom 180ms ease-out"
+              keyboardAvoiding && isSheet
+                ? "padding-bottom 160ms ease-out"
                 : undefined,
           }}
           initial={{
@@ -563,6 +691,7 @@ export function Modal({
             duration: 0.2,
           }}
         >
+          {/* Backdrop */}
           <motion.button
             type="button"
             aria-label={
@@ -571,11 +700,7 @@ export function Modal({
                 : undefined
             }
             tabIndex={-1}
-            className={`absolute inset-0 bg-black/70 ${
-              dismissible
-                ? "cursor-default"
-                : "cursor-default"
-            }`}
+            className="absolute inset-0 bg-black/70 cursor-default"
             initial={{
               opacity: 0,
             }}
@@ -593,6 +718,7 @@ export function Modal({
             }
           />
 
+          {/* Dialog */}
           <motion.div
             ref={dialogRef}
             role="dialog"
