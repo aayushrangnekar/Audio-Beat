@@ -59,33 +59,6 @@ function touchDistance(
   );
 }
 
-function activeLyricIndex(
-  song: Song,
-  progress: number
-): number {
-  const lyrics =
-    song.lyrics ?? [];
-
-  let index = 0;
-
-  for (
-    let i = 0;
-    i < lyrics.length;
-    i += 1
-  ) {
-    if (
-      progress >=
-      lyrics[i].time
-    ) {
-      index = i;
-    } else {
-      break;
-    }
-  }
-
-  return index;
-}
-
 function createDisplayItems(
   song: Song
 ): LyricDisplayItem[] {
@@ -241,6 +214,15 @@ function lyricVisibilityClass(
     : "text-white/30 opacity-70";
 }
 
+// Shared availability check for the preview card and full lyrics screen.
+export function hasDisplayableLyrics(song: Song | null): boolean {
+  return !!song &&
+    song.lyricsStatus === "loaded" &&
+    (song.lyrics ?? []).some(
+      (line) => Number.isFinite(line.time) && line.text.trim().length > 0
+    );
+}
+
 export function SyncedLyrics({
   song,
   progress,
@@ -300,12 +282,6 @@ export function SyncedLyrics({
 
   const lyrics =
     song.lyrics ?? [];
-
-  const lyricActive =
-    activeLyricIndex(
-      song,
-      progress
-    );
 
   const displayItems =
     useMemo(
@@ -586,72 +562,30 @@ export function SyncedLyrics({
     mode,
   ]);
 
-  if (
-    song.lyricsStatus ===
-    "loading"
-  ) {
-    return (
-      <div className="text-sm text-white/60">
-        Fetching synced lyrics...
-      </div>
-    );
-  }
-
-  if (
-    lyrics.length === 0
-  ) {
-    return (
-      <div className="text-sm text-white/60">
-        {song.lyricsMessage ||
-          "No synced lyrics available for this song."}
-      </div>
-    );
+  // Keep fetch status and diagnostic messages internal.
+  if (!hasDisplayableLyrics(song)) {
+    return null;
   }
 
   /*
-   * Preview stays fixed-size.
-   * Pinch zoom is only for the full lyrics screen.
+   * Static preview: first three non-empty lyric lines.
+   * Pinch zoom and playback synchronization remain full-screen only.
    */
-  if (
-    mode === "preview"
-  ) {
-    const start =
-      Math.max(
-        0,
-        lyricActive - 1
-      );
-
-    const previewLines =
-      lyrics.slice(
-        start,
-        start + 3
-      );
+  if (mode === "preview") {
+    const previewLines = lyrics
+      .filter((line) => line.text.trim().length > 0)
+      .slice(0, 3);
 
     return (
-      <div className="space-y-2">
-        {previewLines.map(
-          (
-            line,
-            index
-          ) => {
-            const realIndex =
-              start + index;
-
-            return (
-              <p
-                key={`${line.time}-${realIndex}`}
-                className={`text-lg font-bold leading-snug transition-colors ${
-                  realIndex ===
-                  lyricActive
-                    ? "text-white"
-                    : "text-white/40"
-                }`}
-              >
-                {line.text}
-              </p>
-            );
-          }
-        )}
+      <div className="space-y-1">
+        {previewLines.map((line, index) => (
+          <p
+            key={`${line.time}-${index}`}
+            className="text-lg font-bold leading-snug text-white/30 opacity-70"
+          >
+            {line.text}
+          </p>
+        ))}
       </div>
     );
   }
