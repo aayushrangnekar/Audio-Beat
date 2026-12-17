@@ -31,11 +31,12 @@ import {
 } from "lucide-react";
 
 import { usePlayer } from "../context/PlayerContext";
+import { AudioPlayer } from "../plugins/AudioPlayer";
 import { VideoStorage } from "../plugins/VideoStorage";
 import { formatTime } from "../utils/formatTime";
 import { useAlbumArtworkTheme } from "../utils/useAlbumArtworkTheme";
 import { LikeToggleButton } from "./LikeToggleButton";
-import { SyncedLyrics } from "./SyncedLyrics";
+import { SyncedLyrics, hasDisplayableLyrics } from "./SyncedLyrics";
 import { VideoBackgroundControls } from "./VideoBackgroundControls";
 import { ConnectedDevices } from "./ConnectedDevices";
 import { ScrollingSongText, ScrollingText } from "./ScrollingSongText";
@@ -136,6 +137,9 @@ export function NowPlayingScreen() {
   const [visualPanel, setVisualPanel] =
     useState<VisualPanel>("art");
 
+  const [visualPanelSongId, setVisualPanelSongId] =
+    useState<string | null>(null);
+
   const [canvasPlaying, setCanvasPlaying] =
     useState<boolean>(false);
 
@@ -179,6 +183,63 @@ export function NowPlayingScreen() {
     useRef<number | null>(null);
 
   const song = currentSong;
+  const showLyricsCard = useMemo(
+    () => lyricsOn && hasDisplayableLyrics(song),
+    [lyricsOn, song]
+  );
+  const showFullLyrics = isFullLyricsOpen && showLyricsCard;
+
+  // Clear the overlay state if lyrics become unavailable while it is open.
+  useEffect(() => {
+    if (isFullLyricsOpen && !showLyricsCard) {
+      closeFullLyrics();
+    }
+  }, [isFullLyricsOpen, showLyricsCard, closeFullLyrics]);
+
+  const [bufferingSongId, setBufferingSongId] = useState<string | null>(null);
+  const isBuffering = !!song && bufferingSongId === String(song.id);
+
+  useEffect(() => {
+    if (!isPlayerOpen || !song) {
+      setBufferingSongId(null);
+      return;
+    }
+
+    let disposed = false;
+    let receivedEvent = false;
+    let handle: { remove: () => Promise<void> } | undefined;
+    setBufferingSongId(null);
+
+    const apply = (data: { id?: string; isBuffering?: boolean }) => {
+      if (!disposed) {
+        setBufferingSongId(data.isBuffering && data.id != null ? String(data.id) : null);
+      }
+    };
+
+    void (async () => {
+      try {
+        const listener = await AudioPlayer.addListener("bufferingChanged", data => {
+          receivedEvent = true;
+          apply(data);
+        });
+        if (disposed) {
+          await listener.remove();
+          return;
+        }
+        handle = listener;
+        const state = await AudioPlayer.getState();
+        if (!receivedEvent) apply(state);
+      } catch (error) {
+        if (!disposed) console.warn("Unable to observe audio buffering:", error);
+      }
+    })();
+
+    return () => {
+      disposed = true;
+      if (handle) void handle.remove().catch(() => {});
+    };
+  }, [isPlayerOpen, song?.id]);
+
 
   const ConnectedOutputIcon =
     getOutputDeviceIcon(
@@ -205,6 +266,22 @@ export function NowPlayingScreen() {
     song?.source !==
       "cloudinary" ||
     hasVideo;
+
+  /*
+   * Keep the video panel tied to the exact song that
+   * opened it. When next/previous changes currentSong,
+   * React can render once before the song-change effect
+   * resets visualPanel. Without this guard, that stale
+   * "video" state can briefly mount the old manual
+   * Cloudinary-link controls for the new song.
+   */
+  const effectiveVisualPanel: VisualPanel =
+    visualPanel === "video" &&
+    visualPanelSongId ===
+      (song ? String(song.id) : null) &&
+    canOpenVideoPanel
+      ? "video"
+      : "art";
 
   const duration =
     song &&
@@ -257,6 +334,7 @@ export function NowPlayingScreen() {
     setCachedVideo(undefined);
     setAlbumArtFailed(false);
     setVisualPanel("art");
+    setVisualPanelSongId(null);
     setCanvasPlaying(false);
     setCanvasOpacity(0);
     setMenuOpen(false);
@@ -277,7 +355,8 @@ export function NowPlayingScreen() {
 
   useEffect(() => {
     if (
-      visualPanel !== "video" ||
+      !isPlayerOpen ||
+      effectiveVisualPanel !== "video" ||
       !song ||
       !video
     ) {
@@ -327,9 +406,10 @@ export function NowPlayingScreen() {
         }
       );
   }, [
+    isPlayerOpen,
     song?.id,
     video,
-    visualPanel,
+    effectiveVisualPanel,
   ]);
 
   useEffect(() => {
@@ -341,6 +421,7 @@ export function NowPlayingScreen() {
       setDevicesOpen(false);
       closeFullLyrics();
       setVisualPanel("art");
+      setVisualPanelSongId(null);
       setCanvasPlaying(false);
       setCanvasOpacity(0);
       setIsSeeking(false);
@@ -387,6 +468,7 @@ export function NowPlayingScreen() {
     setDevicesOpen(false);
     closeFullLyrics();
     setVisualPanel("art");
+    setVisualPanelSongId(null);
     closePlayer();
   }
 
@@ -399,7 +481,7 @@ export function NowPlayingScreen() {
     clientX: number
   ): number {
     const track =
-      isFullLyricsOpen
+      showFullLyrics
         ? lyricsSeekTrackRef.current
         : seekTrackRef.current;
 
@@ -658,12 +740,13 @@ export function NowPlayingScreen() {
   }
 
   function openVideoPanel(): void {
-    if (!canOpenVideoPanel) {
+    if (!song || !canOpenVideoPanel) {
       return;
     }
 
     setCanvasPlaying(false);
     setCanvasOpacity(0);
+    setVisualPanelSongId(String(song.id));
     setVisualPanel("video");
   }
 
@@ -701,7 +784,7 @@ export function NowPlayingScreen() {
           }}
         >
           <AnimatePresence>
-            {visualPanel === "video" &&
+            {effectiveVisualPanel === "video" &&
             hasVideo &&
             canvasVideo ? (
               <motion.div
@@ -742,11 +825,15 @@ export function NowPlayingScreen() {
                   onEnded={
                     handleCanvasEnded
                   }
-                  onError={() => {
+                  onError={(event) => {
+                    console.warn("Canvas video playback failed:", event.currentTarget.error?.message);
                     setCanvasPlaying(false);
                     setCanvasOpacity(0);
+                    if (video && canvasVideo !== video) {
+                      setCachedVideo(video);
+                    }
                   }}
-                  className="h-full w-full object-cover"
+                  className="h-full w-full object-contain"
                   style={{
                     opacity:
                       canvasPlaying
@@ -765,6 +852,19 @@ export function NowPlayingScreen() {
               </motion.div>
             ) : null}
           </AnimatePresence>
+
+          <style>{`
+            @keyframes ab-progress-loading {
+              from { transform: translateX(-100%); }
+              to { transform: translateX(400%); }
+            }
+            .ab-progress-loading {
+              animation: ab-progress-loading 1s linear infinite;
+            }
+            @media (prefers-reduced-motion: reduce) {
+              .ab-progress-loading { animation: none; }
+            }
+          `}</style>
 
           {/* Header */}
           <div className="relative z-30 flex items-center justify-between px-5 pb-2 pt-5">
@@ -861,7 +961,7 @@ export function NowPlayingScreen() {
             {/* Album artwork / Canvas swipe surface */}
             <div
               className={`relative mx-auto aspect-square w-full max-w-sm overflow-hidden rounded-xl transition-shadow duration-300 ${
-                visualPanel === "art"
+                effectiveVisualPanel === "art"
                   ? "bg-neutral-900 shadow-2xl"
                   : hasVideo
                     ? "bg-transparent shadow-none"
@@ -872,7 +972,7 @@ export function NowPlayingScreen() {
                 initial={false}
                 mode="wait"
               >
-                {visualPanel === "video" ? (
+                {effectiveVisualPanel === "video" ? (
                   <motion.div
                     key="canvas-swipe-panel"
                     className="absolute inset-0"
@@ -900,10 +1000,12 @@ export function NowPlayingScreen() {
                         setCanvasPlaying(false);
                         canvasVideoRef.current?.pause();
                         setVisualPanel("art");
+                        setVisualPanelSongId(null);
                       }
                     }}
                   >
-                    {!hasVideo ? (
+                    {song.source !== "cloudinary" &&
+                    !hasVideo ? (
                       <div className="h-full w-full bg-black/70 p-4">
                         <VideoBackgroundControls
                           song={song}
@@ -1035,6 +1137,12 @@ export function NowPlayingScreen() {
                       width: `${displayedProgressPercentage}%`,
                     }}
                   />
+                  {isBuffering && !isSeeking && (
+                    <div
+                      aria-hidden="true"
+                      className="ab-progress-loading pointer-events-none absolute inset-y-0 left-0 w-[25%] rounded-full bg-gradient-to-r from-transparent via-white to-transparent"
+                    />
+                  )}
                 </div>
 
                 <div
@@ -1140,77 +1248,72 @@ export function NowPlayingScreen() {
             </button>
           </div>
 
-          {/* Lyrics */}
-          <div className="relative z-10 mt-8 px-6 pb-10">
-            {lyricsOn ? (
-              <div
-                className="relative overflow-hidden rounded-2xl p-5"
-                style={{
-                  background: `
-                    radial-gradient(
-                      circle at 18% 0%,
-                      ${theme.glow} 0%,
-                      transparent 58%
-                    ),
-                    linear-gradient(
-                      145deg,
-                      ${theme.lyrics} 0%,
-                      ${theme.deep} 72%,
-                      ${theme.darker} 100%
-                    )
-                  `,
-                  boxShadow:
-                    `0 18px 48px ${theme.darker}`,
-                }}
-              >
-                <div className="absolute inset-0 bg-black/16" />
+          {/* Lyrics: no placeholder, status text or entrance animation. */}
+          {showLyricsCard ? (
+            <div className="relative z-10 mt-8 px-6 pb-10">
+            <div
+              className="relative overflow-hidden rounded-2xl p-4"
+              style={{
+                background: `
+                  radial-gradient(
+                    circle at 18% 0%,
+                    ${theme.glow} 0%,
+                    transparent 58%
+                  ),
+                  linear-gradient(
+                    145deg,
+                    ${theme.lyrics} 0%,
+                    ${theme.deep} 72%,
+                    ${theme.darker} 100%
+                  )
+                `,
+                boxShadow:
+                  `0 18px 48px ${theme.darker}`,
+              }}
+            >
+              <div className="absolute inset-0 bg-black/16" />
 
-                <div
-                  className="pointer-events-none absolute inset-0"
-                  style={{
-                    background: `linear-gradient(
-                      180deg,
-                      rgba(255,255,255,0.08) 0%,
-                      transparent 32%,
-                      rgba(0,0,0,0.18) 100%
-                    )`,
-                  }}
+              <div
+                className="pointer-events-none absolute inset-0"
+                style={{
+                  background: `linear-gradient(
+                    180deg,
+                    rgba(255,255,255,0.08) 0%,
+                    transparent 32%,
+                    rgba(0,0,0,0.18) 100%
+                  )`,
+                }}
+              />
+
+              <div className="relative">
+                <h2 className="mb-2 flex items-center gap-2 text-sm font-bold uppercase tracking-wide text-white/80">
+                  <MicVocalIcon size={16} />
+                  Lyrics
+                </h2>
+
+                <SyncedLyrics
+                  song={song}
+                  progress={0}
+                  mode="preview"
                 />
 
-                <div className="relative">
-                  <h2 className="mb-4 flex items-center gap-2 text-sm font-bold uppercase tracking-wide text-white/80">
-                    <MicVocalIcon size={16} />
-                    Lyrics
-                  </h2>
-
-                  <SyncedLyrics
-                    song={song}
-                    progress={safeProgress}
-                    mode="preview"
-                  />
-
-                  <button
-                    type="button"
-                    onClick={() =>
-                      openFullLyrics()
-                    }
-                    className="mt-5 rounded-full bg-white px-5 py-2 text-xs font-bold text-black transition active:scale-95"
-                  >
-                    Show lyrics
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    openFullLyrics()
+                  }
+                  className="mt-3 rounded-full bg-white px-5 py-2 text-xs font-bold text-black transition active:scale-95"
+                >
+                  Show lyrics
+                </button>
               </div>
-            ) : (
-              <div className="rounded-2xl bg-white/5 p-5 text-sm text-neutral-400">
-                Lyrics are turned off. Enable
-                them from the menu above.
-              </div>
-            )}
-          </div>
+            </div>
+            </div>
+          ) : null}
 
           {/* Full lyrics overlay */}
           <AnimatePresence>
-            {isFullLyricsOpen ? (
+            {showFullLyrics ? (
               <motion.div
                 className="fixed inset-0 z-50 flex flex-col px-6"
                 style={{
