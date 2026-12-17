@@ -18,6 +18,9 @@ import {
   UserIcon,
 } from "lucide-react";
 
+import { Capacitor, CapacitorHttp } from "@capacitor/core";
+
+import { HomeWrapped } from "../wrapped/Integration";
 import {
   ProfileMenu,
 } from "../components/ProfileMenu";
@@ -31,7 +34,7 @@ import {
 } from "../components/MusicTriviaScreen";
 
 import {
-  usePlayer,
+  usePlayerState,
 } from "../context/PlayerContext";
 
 import {
@@ -57,163 +60,10 @@ interface ArtistItem {
   image?: string;
 }
 
-interface ArtistHistoryItem {
-  id: string;
-  name: string;
-  imageUrl?: string;
-}
-
-const TOP_ARTISTS_HISTORY_KEY =
-  "audio-beat-home-top-artists-history";
-
 const TOP_ARTISTS_IMAGE_CACHE =
   "audio-beat-home-top-artists-images-v1";
 
-const MAX_TOP_ARTISTS = 10;
-
-function normaliseArtistName(
-  rawName:
-    | string
-    | undefined
-    | null
-): {
-  id: string;
-  name: string;
-} | null {
-  const name =
-    rawName
-      ?.trim()
-      .replace(
-        /\s+/g,
-        " "
-      ) ?? "";
-
-  const id =
-    name.toLocaleLowerCase();
-
-  if (
-    !name ||
-    id === "unknown artist" ||
-    id === "<unknown>" ||
-    id === "various artists"
-  ) {
-    return null;
-  }
-
-  return {
-    id,
-    name,
-  };
-}
-
-function loadTopArtistHistory():
-  ArtistHistoryItem[] {
-  try {
-    const saved =
-      window.localStorage.getItem(
-        TOP_ARTISTS_HISTORY_KEY
-      );
-
-    if (!saved) {
-      return [];
-    }
-
-    const parsed: unknown =
-      JSON.parse(saved);
-
-    if (!Array.isArray(parsed)) {
-      return [];
-    }
-
-    const seen =
-      new Set<string>();
-
-    return parsed
-      .filter(
-        (
-          value
-        ): value is
-          ArtistHistoryItem =>
-          typeof value ===
-            "object" &&
-          value !== null &&
-          "id" in value &&
-          typeof value.id ===
-            "string" &&
-          "name" in value &&
-          typeof value.name ===
-            "string"
-      )
-      .map(
-        (
-          artist
-        ) => ({
-          id:
-            artist.id
-              .trim()
-              .toLocaleLowerCase(),
-          name:
-            artist.name
-              .trim()
-              .replace(
-                /\s+/g,
-                " "
-              ),
-          imageUrl:
-            typeof artist.imageUrl ===
-              "string" &&
-            artist.imageUrl.trim()
-              ? artist.imageUrl
-              : undefined,
-        })
-      )
-      .filter(
-        (
-          artist
-        ) => {
-          if (
-            !artist.id ||
-            !artist.name ||
-            seen.has(
-              artist.id
-            )
-          ) {
-            return false;
-          }
-
-          seen.add(
-            artist.id
-          );
-
-          return true;
-        }
-      )
-      .slice(
-        0,
-        MAX_TOP_ARTISTS
-      );
-  } catch {
-    return [];
-  }
-}
-
-function saveTopArtistHistory(
-  artists: ArtistHistoryItem[]
-): void {
-  try {
-    window.localStorage.setItem(
-      TOP_ARTISTS_HISTORY_KEY,
-      JSON.stringify(
-        artists.slice(
-          0,
-          MAX_TOP_ARTISTS
-        )
-      )
-    );
-  } catch {
-    // Ignore unavailable/full localStorage.
-  }
-}
+const ARTIST_IMAGE_RETRY_MS = 60_000;
 
 async function getCachedArtistImage(
   imageUrl: string
@@ -256,72 +106,92 @@ async function getCachedArtistImage(
   }
 }
 
-async function cacheArtistImage(
-  imageUrl: string
-): Promise<string> {
-  if (
-    !("caches" in window)
-  ) {
-    return imageUrl;
+// Share image bytes, not object URLs: each caller owns its own URL.
+const artistImageDownloads = new Map<string, Promise<Blob | null>>();
+const artistImageQueue: Array<() => void> = [];
+const MAX_ARTIST_IMAGE_DOWNLOADS = 2;
+let activeArtistImageDownloads = 0;
+
+function drainArtistImageQueue(): void {
+  while (activeArtistImageDownloads < MAX_ARTIST_IMAGE_DOWNLOADS && artistImageQueue.length) {
+    artistImageQueue.shift()!();
+  }
+}
+
+function queueArtistImageDownload(task: () => Promise<Blob | null>): Promise<Blob | null> {
+  return new Promise((resolve) => {
+    artistImageQueue.push(() => {
+      activeArtistImageDownloads++;
+      void Promise.resolve().then(task).then(resolve, () => resolve(null)).finally(() => {
+        activeArtistImageDownloads--;
+        drainArtistImageQueue();
+      });
+    });
+    drainArtistImageQueue();
+  });
+}
+
+async function downloadAndCacheArtistImage(imageUrl: string): Promise<Blob | null> {
+  if (!("caches" in window)) return null;
+  const cache = await window.caches.open(TOP_ARTISTS_IMAGE_CACHE);
+  const existing = await cache.match(imageUrl);
+  if (existing) {
+    const blob = await existing.blob();
+    if (blob.size > 0) return blob;
   }
 
+  // Never use browser fetch for artist image bytes. On web, the ordinary
+  // img element can still display the remote URL without a CORS byte request.
+  if (!Capacitor.isNativePlatform() || !Capacitor.isPluginAvailable("CapacitorHttp")) {
+    return null;
+  }
+  if (navigator.onLine === false) return null;
+  const url = new URL(imageUrl);
+  if (url.protocol !== "https:" ||
+      !(url.hostname === "theaudiodb.com" || url.hostname.endsWith(".theaudiodb.com"))) {
+    return null;
+  }
+
+  const response = await CapacitorHttp.get({
+    url: imageUrl,
+    responseType: "arraybuffer",
+    connectTimeout: 10000,
+    readTimeout: 15000,
+    disableRedirects: true,
+  });
+  if (response.status < 200 || response.status >= 300 || typeof response.data !== "string") {
+    return null;
+  }
+  const contentType = Object.entries(response.headers).find(
+    ([key]) => key.toLowerCase() === "content-type"
+  )?.[1]?.split(";")[0].trim().toLowerCase();
+  if (!contentType || !/^image\/(jpeg|png|webp|gif|avif)$/.test(contentType)) return null;
+  // Bound JavaScript decoding work; this does not limit native transfer size.
+  if (response.data.length > 8 * 1024 * 1024) return null;
+  const binary = atob(response.data);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  const blob = new Blob([bytes], { type: contentType });
+  if (!blob.size) return null;
   try {
-    const cache =
-      await window.caches.open(
-        TOP_ARTISTS_IMAGE_CACHE
-      );
-
-    const existing =
-      await cache.match(
-        imageUrl
-      );
-
-    if (existing) {
-      const existingBlob =
-        await existing.blob();
-
-      if (
-        existingBlob.size > 0
-      ) {
-        return URL.createObjectURL(
-          existingBlob
-        );
-      }
-    }
-
-    const response =
-      await fetch(
-        imageUrl,
-        {
-          cache: "force-cache",
-        }
-      );
-
-    if (!response.ok) {
-      return imageUrl;
-    }
-
-    await cache.put(
-      imageUrl,
-      response.clone()
-    );
-
-    const blob =
-      await response.blob();
-
-    return blob.size > 0
-      ? URL.createObjectURL(
-          blob
-        )
-      : imageUrl;
+    await cache.put(imageUrl, new Response(blob, { headers: { "Content-Type": blob.type } }));
   } catch {
-    /*
-     * If the image host blocks Cache API fetching,
-     * keep the original URL so online behaviour is
-     * exactly the same as before.
-     */
-    return imageUrl;
+    // Still display downloaded bytes when persistent storage is unavailable.
   }
+  return blob;
+}
+
+async function cacheArtistImage(imageUrl: string): Promise<string> {
+  let pending = artistImageDownloads.get(imageUrl);
+  if (!pending) {
+    pending = queueArtistImageDownload(() => downloadAndCacheArtistImage(imageUrl));
+    artistImageDownloads.set(imageUrl, pending);
+    void pending.then(() => {
+      if (artistImageDownloads.get(imageUrl) === pending) artistImageDownloads.delete(imageUrl);
+    });
+  }
+  const blob = await pending;
+  return blob ? URL.createObjectURL(blob) : imageUrl;
 }
 
 
@@ -330,6 +200,9 @@ const RECENTLY_PLAYED_AUTO_SCROLL_KEY =
 
 const TOP_ARTISTS_AUTO_SCROLL_KEY =
   "audio-beat-home-top-artists-auto-scroll";
+
+const SHOW_TURNTABLE_KEY =
+  "audio-beat-home-show-turntable";
 
 const HOME_CAROUSEL_SETTINGS_EVENT =
   "audio-beat-home-carousel-settings-changed";
@@ -795,6 +668,7 @@ const MemoThreeDCarousel =
   ) as typeof ThreeDCarousel;
 
 function ContinuousSongRail({
+  active,
   songs,
   currentSong,
   isPlaying,
@@ -802,6 +676,7 @@ function ContinuousSongRail({
   onArtworkError,
   onPlay,
 }: {
+  active: boolean;
   songs: Song[];
   currentSong: Song | null;
   isPlaying: boolean;
@@ -814,114 +689,159 @@ function ContinuousSongRail({
       null
     );
 
-  const touchingRef =
-    useRef(false);
+  const trackRef = useRef<HTMLDivElement | null>(null);
+  const savedPositionRef = useRef<number | null>(null);
 
   useEffect(() => {
-    if (
-      !railRef.current ||
-      !songs.length
-    ) {
-      return;
-    }
+    savedPositionRef.current = null;
+  }, [songs.length]);
 
+  useEffect(() => {
+    const node = railRef.current;
+    const track = trackRef.current;
+    if (!active || !node || !track || !songs.length) return;
+
+    const speed = 0.0216; // 21.6 CSS pixels/second, as before at 60 Hz.
+    let segment = 0;
+    let position = 0;
+    let anchor = 0;
     let frame = 0;
+    let lastTime: number | null = null;
+    let touching = false;
+    let manualUntil = 0;
+    let manual = false;
     let initialized = false;
 
-    const tick =
-      (): void => {
-        const node =
-          railRef.current;
+    const normalize = (value: number) =>
+      segment + (((value - segment) % segment + segment) % segment);
 
-        if (!node) return;
+    // During automatic scrolling, keep native scrollLeft stationary and
+    // move the inner track by fractional CSS pixels using a transform.
+    const paint = () => {
+      track.style.transform = `translate3d(${anchor - position}px, 0, 0)`;
+    };
 
-        const segment =
-          node.scrollWidth / 3;
+    // Hand the visual position back to native scrolling before a gesture.
+    const commitPosition = () => {
+      if (!initialized) return;
+      track.style.transform = "none";
+      node.scrollLeft = position;
+      anchor = node.scrollLeft;
+      position = anchor;
+    };
 
-        if (
-          segment > 0 &&
-          !initialized
-        ) {
-          node.scrollLeft =
-            segment;
+    const measure = () => {
+      const first = track.children[0] as HTMLElement | undefined;
+      const next = track.children[songs.length] as HTMLElement | undefined;
+      if (!first || !next || !node.clientWidth) return;
+      const width = next.offsetLeft - first.offsetLeft;
+      if (width <= 0 || (initialized && width === segment)) return;
+      const previous = initialized ? position : savedPositionRef.current;
+      segment = width;
+      position = normalize(previous ?? segment);
+      track.style.transform = "none";
+      node.scrollLeft = segment;
+      anchor = node.scrollLeft;
+      initialized = true;
+      paint();
+    };
 
-          initialized =
-            true;
+    const beginManual = () => {
+      if (!manual) commitPosition();
+      manual = true;
+      manualUntil = performance.now() + 200;
+      lastTime = null;
+    };
+    const onPointerDown = () => {
+      touching = true;
+      beginManual();
+    };
+    const onPointerEnd = () => {
+      if (!touching) return;
+      touching = false;
+      manualUntil = performance.now() + 200;
+    };
+    const onWheel = () => beginManual();
+    const onScroll = () => {
+      if (!initialized) return;
+      const actual = node.scrollLeft;
+      // Ignore our own anchor/commit scroll events.
+      if (!manual && Math.abs(actual - anchor) < 0.5) return;
+      track.style.transform = "none";
+      anchor = actual;
+      position = actual;
+      manual = true;
+      manualUntil = performance.now() + 200;
+    };
+
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    observer.observe(track);
+    node.addEventListener("pointerdown", onPointerDown, { passive: true });
+    window.addEventListener("pointerup", onPointerEnd, { passive: true });
+    window.addEventListener("pointercancel", onPointerEnd, { passive: true });
+    node.addEventListener("wheel", onWheel, { passive: true });
+    node.addEventListener("scroll", onScroll, { passive: true });
+
+    const tick = (now: number) => {
+      const elapsed = lastTime === null ? 0 : Math.min(50, now - lastTime);
+      lastTime = now;
+      if (initialized && !touching && now >= manualUntil) {
+        if (manual) {
+          position = normalize(node.scrollLeft);
+          node.scrollLeft = segment;
+          anchor = node.scrollLeft;
+          manual = false;
+          paint();
+        } else {
+          position += elapsed * speed;
+          if (position >= segment * 2) position = normalize(position);
+          paint();
         }
+      }
+      frame = window.requestAnimationFrame(tick);
+    };
+    frame = window.requestAnimationFrame(tick);
 
-        if (
-          segment > 0 &&
-          !touchingRef.current
-        ) {
-          node.scrollLeft +=
-            0.36;
-
-          if (
-            node.scrollLeft >=
-            segment * 2
-          ) {
-            node.scrollLeft -=
-              segment;
-          } else if (
-            node.scrollLeft <=
-            segment * 0.2
-          ) {
-            node.scrollLeft +=
-              segment;
-          }
-        }
-
-        frame =
-          window.requestAnimationFrame(
-            tick
-          );
-      };
-
-    frame =
-      window.requestAnimationFrame(
-        tick
-      );
-
-    return () =>
-      window.cancelAnimationFrame(
-        frame
-      );
-  }, [songs.length]);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      observer.disconnect();
+      node.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("pointerup", onPointerEnd);
+      window.removeEventListener("pointercancel", onPointerEnd);
+      node.removeEventListener("wheel", onWheel);
+      node.removeEventListener("scroll", onScroll);
+      if (initialized) {
+        savedPositionRef.current = manual ? node.scrollLeft : position;
+      }
+      track.style.transform = "none";
+    };
+  }, [active, songs.length]);
 
   if (!songs.length) return null;
 
-  const repeated = [
-    ...songs,
-    ...songs,
-    ...songs,
-  ];
+  // Extra copies keep a single-song rail filled even on wider screens.
+  const repeated = Array.from(
+    { length: songs.length === 1 ? 5 : 3 },
+    () => songs
+  ).flat();
 
   return (
     <div
       ref={railRef}
-      className="no-scrollbar mt-3 flex gap-3 overflow-x-auto px-4 pb-3"
+      className="no-scrollbar mt-3 overflow-x-auto px-4 pb-3"
       style={{
         scrollBehavior: "auto",
         overscrollBehaviorX:
           "contain",
       }}
-      onPointerDown={() => {
-        touchingRef.current =
-          true;
-      }}
-      onPointerUp={() => {
-        touchingRef.current =
-          false;
-      }}
-      onPointerCancel={() => {
-        touchingRef.current =
-          false;
-      }}
-      onPointerLeave={() => {
-        touchingRef.current =
-          false;
-      }}
     >
+      <div
+        ref={trackRef}
+        className="relative flex w-max gap-3"
+        style={{ willChange: active ? "transform" : "auto" }}
+      >
       {repeated.map(
         (
           song,
@@ -1011,6 +931,7 @@ function ContinuousSongRail({
           );
         }
       )}
+      </div>
     </div>
   );
 }
@@ -1025,10 +946,16 @@ export interface HomeHandle {
   goBack: () => void;
 }
 
+interface HomeProps {
+  active?: boolean;
+  settingsOpen: boolean;
+  onSettingsOpenChange: (open: boolean) => void;
+}
+
 export const Home =
-  forwardRef<HomeHandle>(
+  forwardRef<HomeHandle, HomeProps>(
     function Home(
-      _props,
+      { active = true, settingsOpen, onSettingsOpenChange: setSettingsOpen },
       ref
     ) {
   const {
@@ -1037,10 +964,11 @@ export const Home =
     isLoadingSongs,
     recentlyPlayedIds,
     playCounts,
+    topArtistHistory,
     currentSong,
     isPlaying,
     togglePlay,
-  } = usePlayer();
+  } = usePlayerState();
 
   const {
     username,
@@ -1054,18 +982,19 @@ export const Home =
   );
 
   const [
-    settingsOpen,
-    setSettingsOpen,
-  ] = useState<boolean>(
-    false
-  );
-
-  const [
     triviaOpen,
     setTriviaOpen,
   ] = useState<boolean>(
     false
   );
+
+  const [documentVisible, setDocumentVisible] = useState(() => !document.hidden);
+  useEffect(() => {
+    const onVisibility = () => setDocumentVisible(!document.hidden);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, []);
+  const animationsActive = active && documentVisible && !profileOpen && !triviaOpen && !settingsOpen;
 
   useImperativeHandle(
     ref,
@@ -1099,6 +1028,7 @@ export const Home =
     [
       profileOpen,
       settingsOpen,
+      setSettingsOpen,
       triviaOpen,
     ]
   );
@@ -1112,35 +1042,14 @@ export const Home =
     () => new Set()
   );
 
-  const [
-    failedArtistArtwork,
-    setFailedArtistArtwork,
-  ] = useState<
-    Set<string>
-  >(
-    () => new Set()
-  );
-
-  const [
-    artistImages,
-    setArtistImages,
-  ] = useState<
-    Record<string, string>
-  >({});
-
-  const [
-    topArtistHistory,
-    setTopArtistHistory,
-  ] = useState<
-    ArtistHistoryItem[]
-  >(
-    loadTopArtistHistory
-  );
-
-  const artistObjectUrlsRef =
-    useRef<Set<string>>(
-      new Set()
-    );
+  const [artistImages, setArtistImages] = useState<Record<string, string>>({});
+  const artistImagesRef = useRef<Record<string, string>>({});
+  const artistRetryRef = useRef(new Map<string, number>());
+  const artistPendingRef = useRef(new Set<string>());
+  const artistObjectUrlsRef = useRef(new Set<string>());
+  const artistHistoryRef = useRef(topArtistHistory);
+  const artistMountedRef = useRef(false);
+  const artistSourceRef = useRef(new Map<string, string>());
 
   const [
     currentHour,
@@ -1179,6 +1088,10 @@ export const Home =
   );
 
 
+  const [showTurntable, setShowTurntable] = useState<boolean>(
+    () => loadAutoScrollSetting(SHOW_TURNTABLE_KEY)
+  );
+
   useEffect(() => {
     function refreshCarouselSettings():
       void {
@@ -1192,6 +1105,10 @@ export const Home =
         loadAutoScrollSetting(
           TOP_ARTISTS_AUTO_SCROLL_KEY
         )
+      );
+
+      setShowTurntable(
+        loadAutoScrollSetting(SHOW_TURNTABLE_KEY)
       );
     }
 
@@ -1381,193 +1298,13 @@ export const Home =
     );
   }
 
-  /*
-   * Artist image candidates come from both the live
-   * catalogue and the persisted Top Artists history.
-   *
-   * Keeping the history in the candidate pool means
-   * cached Top Artists can still restore their images
-   * at app startup even before the network is available.
-   */
-  const artistCandidates =
-    useMemo<ArtistItem[]>(
-      () => {
-        const candidates =
-          new Map<
-            string,
-            ArtistItem
-          >();
-
-        topArtistHistory.forEach(
-          (
-            artist
-          ) => {
-            candidates.set(
-              artist.id,
-              {
-                id:
-                  artist.id,
-                name:
-                  artist.name,
-                playCount: 0,
-                image:
-                  artistImages[
-                    artist.id
-                  ],
-              }
-            );
-          }
-        );
-
-        songs.forEach(
-          (
-            song
-          ) => {
-            const artist =
-              normaliseArtistName(
-                song.artist
-              );
-
-            if (!artist) {
-              return;
-            }
-
-            if (
-              !candidates.has(
-                artist.id
-              )
-            ) {
-              candidates.set(
-                artist.id,
-                {
-                  ...artist,
-                  playCount: 0,
-                  image:
-                    artistImages[
-                      artist.id
-                    ],
-                }
-              );
-            }
-          }
-        );
-
-        return Array.from(
-          candidates.values()
-        );
-      },
-      [
-        artistImages,
-        songs,
-        topArtistHistory,
-      ]
-    );
-
-  /*
-   * Top Artists now uses the same recency behaviour as
-   * Recently Played, but at artist level:
-   *
-   * play Artist A -> A is first
-   * play Artist B -> B is first, A shifts back
-   * play Artist A again -> A moves back to first
-   *
-   * Only the latest ten unique artists are retained.
-   * Older artists naturally fall off the end.
-   */
-  const artists =
-    useMemo<ArtistItem[]>(
-      () => {
-        const playCountByArtist =
-          new Map<
-            string,
-            number
-          >();
-
-        songs.forEach(
-          (
-            song
-          ) => {
-            const artist =
-              normaliseArtistName(
-                song.artist
-              );
-
-            if (!artist) {
-              return;
-            }
-
-            const count =
-              playCounts[
-                song.id
-              ] ?? 0;
-
-            playCountByArtist.set(
-              artist.id,
-              (
-                playCountByArtist.get(
-                  artist.id
-                ) ?? 0
-              ) + count
-            );
-          }
-        );
-
-        return topArtistHistory
-          .map(
-            (
-              artist
-            ) => ({
-              id:
-                artist.id,
-              name:
-                artist.name,
-              playCount:
-                playCountByArtist.get(
-                  artist.id
-                ) ?? 0,
-              image:
-                artistImages[
-                  artist.id
-                ],
-            })
-          )
-          .slice(
-            0,
-            MAX_TOP_ARTISTS
-          );
-      },
-      [
-        artistImages,
-        playCounts,
-        songs,
-        topArtistHistory,
-      ]
-    );
-
-  /*
-   * Keep Top artists visually clean:
-   * artists without a successfully restored/fetched image
-   * do not enter the carousel.
-   */
-  const artistsWithImages =
-    useMemo(
-      () =>
-        artists.filter(
-          (
-            artist
-          ) =>
-            Boolean(
-              artist.image
-            ) &&
-            !failedArtistArtwork.has(
-              artist.id
-            )
-        ),
-      [
-        artists,
-        failedArtistArtwork,
-      ]
-    );
+  // Image availability must never decide which artists are displayed.
+  const artists = useMemo<ArtistItem[]>(() => topArtistHistory.map((artist) => ({
+    id: artist.id,
+    name: artist.name,
+    playCount: 0,
+    image: artistImages[artist.id],
+  })), [topArtistHistory, artistImages]);
 
   const greeting =
     greetingForHour(
@@ -1619,404 +1356,91 @@ export const Home =
     };
   }, []);
 
-  /*
-   * Update Top Artists from the most-recently-played song.
-   * This is intentionally separate from play-count ranking.
-   */
   useEffect(() => {
-    const latestSong =
-      recentSongs[0];
+    artistHistoryRef.current = topArtistHistory;
+  }, [topArtistHistory]);
 
-    if (!latestSong) {
-      return;
-    }
-
-    const latestArtist =
-      normaliseArtistName(
-        latestSong.artist
-      );
-
-    if (!latestArtist) {
-      return;
-    }
-
-    setTopArtistHistory(
-      (
-        current
-      ) => {
-        const existing =
-          current.find(
-            (
-              artist
-            ) =>
-              artist.id ===
-              latestArtist.id
-          );
-
-        const next:
-          ArtistHistoryItem[] = [
-            {
-              ...latestArtist,
-              imageUrl:
-                existing?.imageUrl,
-            },
-
-            ...current.filter(
-              (
-                artist
-              ) =>
-                artist.id !==
-                latestArtist.id
-            ),
-          ].slice(
-            0,
-            MAX_TOP_ARTISTS
-          );
-
-        saveTopArtistHistory(
-          next
-        );
-
+  const refreshArtistImages = useCallback(() => {
+    const activeIds = new Set(artistHistoryRef.current.map((artist) => artist.id));
+    // Release in-memory images for artists no longer in the carousel.
+    for (const [id, image] of Object.entries(artistImagesRef.current)) {
+      if (activeIds.has(id)) continue;
+      if (image.startsWith("blob:")) {
+        URL.revokeObjectURL(image);
+        artistObjectUrlsRef.current.delete(image);
+      }
+      delete artistImagesRef.current[id];
+      artistSourceRef.current.delete(id);
+      setArtistImages((current) => {
+        const next = { ...current };
+        delete next[id];
         return next;
-      }
-    );
-  }, [
-    recentSongs,
-  ]);
-
-  /*
-   * Existing users may already have play-count data but
-   * no Top Artists history yet. Seed the new recency list
-   * once so the carousel is not suddenly empty after the
-   * update. After this bootstrap, new plays use the
-   * recency behaviour above.
-   */
-  useEffect(() => {
-    if (
-      topArtistHistory.length > 0 ||
-      songs.length === 0
-    ) {
-      return;
+      });
     }
-
-    const totals =
-      new Map<
-        string,
-        {
-          id: string;
-          name: string;
-          count: number;
-          recentIndex: number;
-        }
-      >();
-
-    songs.forEach(
-      (
-        song
-      ) => {
-        const artist =
-          normaliseArtistName(
-            song.artist
-          );
-
-        if (!artist) {
-          return;
-        }
-
-        const count =
-          playCounts[
-            song.id
-          ] ?? 0;
-
-        if (count <= 0) {
-          return;
-        }
-
-        const songRecentIndex =
-          recentlyPlayedIds.indexOf(
-            song.id
-          );
-
-        const safeRecentIndex =
-          songRecentIndex === -1
-            ? Number.MAX_SAFE_INTEGER
-            : songRecentIndex;
-
-        const existing =
-          totals.get(
-            artist.id
-          );
-
-        totals.set(
-          artist.id,
-          existing
-            ? {
-                ...existing,
-                count:
-                  existing.count +
-                  count,
-                recentIndex:
-                  Math.min(
-                    existing.recentIndex,
-                    safeRecentIndex
-                  ),
-              }
-            : {
-                ...artist,
-                count,
-                recentIndex:
-                  safeRecentIndex,
-              }
-        );
-      }
-    );
-
-    const seeded =
-      Array.from(
-        totals.values()
-      )
-        .sort(
-          (
-            first,
-            second
-          ) => {
-            if (
-              first.recentIndex !==
-              second.recentIndex
-            ) {
-              return (
-                first.recentIndex -
-                second.recentIndex
-              );
-            }
-
-            return (
-              second.count -
-              first.count
-            );
+    for (const artist of artistHistoryRef.current) {
+      const { id, name } = artist;
+      if (artistImagesRef.current[id] || artistPendingRef.current.has(id) ||
+          (artistRetryRef.current.get(id) ?? 0) > Date.now()) continue;
+      artistPendingRef.current.add(id);
+      void (async () => {
+        let displayImage: string | null = null;
+        let source: string | null = null;
+        try {
+          // Restore legacy image bytes or the last known service URL first.
+          const savedUrl = artist.imageUrl ?? ArtistImageService.getLastKnownImage(name);
+          if (savedUrl) {
+            displayImage = await getCachedArtistImage(savedUrl);
+            if (displayImage) source = savedUrl;
           }
-        )
-        .slice(
-          0,
-          MAX_TOP_ARTISTS
-        )
-        .map(
-          (
-            artist
-          ) => ({
-            id:
-              artist.id,
-            name:
-              artist.name,
-          })
-        );
-
-    if (
-      seeded.length > 0
-    ) {
-      saveTopArtistHistory(
-        seeded
-      );
-
-      setTopArtistHistory(
-        seeded
-      );
-    }
-  }, [
-    playCounts,
-    recentlyPlayedIds,
-    songs,
-    topArtistHistory.length,
-  ]);
-
-  /*
-   * Restore actual cached artist-image bytes from the
-   * browser Cache Storage. This makes Top Artists artwork
-   * available after an offline app startup instead of
-   * depending on the remote TheAudioDB image URL.
-   */
-  useEffect(() => {
-    let cancelled = false;
-
-    void Promise.all(
-      topArtistHistory.map(
-        async (
-          artist
-        ) => {
-          if (
-            !artist.imageUrl ||
-            artistImages[
-              artist.id
-            ]
-          ) {
+          if (!displayImage) {
+            source = await ArtistImageService.getArtistImage(name);
+            if (source) displayImage = await cacheArtistImage(source);
+          }
+          if (!artistMountedRef.current || !artistHistoryRef.current.some((item) => item.id === id)) {
+            if (displayImage?.startsWith("blob:")) URL.revokeObjectURL(displayImage);
             return;
           }
-
-          const cachedImage =
-            await getCachedArtistImage(
-              artist.imageUrl
-            );
-
-          if (
-            cancelled ||
-            !cachedImage
-          ) {
-            return;
-          }
-
-          artistObjectUrlsRef.current.add(
-            cachedImage
-          );
-
-          setArtistImages(
-            (
-              current
-            ) => ({
-              ...current,
-              [artist.id]:
-                cachedImage,
-            })
-          );
+          if (!displayImage || !source) return;
+          if (displayImage.startsWith("blob:")) artistObjectUrlsRef.current.add(displayImage);
+          artistSourceRef.current.set(id, source);
+          artistImagesRef.current[id] = displayImage;
+          setArtistImages((current) => ({ ...current, [id]: displayImage! }));
+        } finally {
+          artistPendingRef.current.delete(id);
+          artistRetryRef.current.set(id, Date.now() + ARTIST_IMAGE_RETRY_MS);
         }
-      )
-    );
+      })().catch((error) => console.warn("Unable to restore artist image:", error));
+    }
+  }, []);
 
+  useEffect(() => {
+    artistMountedRef.current = true;
     return () => {
-      cancelled = true;
-    };
-  }, [
-    artistImages,
-    topArtistHistory,
-  ]);
-
-  /*
-   * Revoke blob URLs when Home unmounts.
-   */
-  useEffect(
-    () => () => {
-      artistObjectUrlsRef.current.forEach(
-        (
-          objectUrl
-        ) => {
-          URL.revokeObjectURL(
-            objectUrl
-          );
-        }
-      );
-
+      artistMountedRef.current = false;
+      artistObjectUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
       artistObjectUrlsRef.current.clear();
-    },
-    []
-  );
+      artistImagesRef.current = {};
+    };
+  }, [refreshArtistImages]);
 
   useEffect(() => {
-    let cancelled = false;
+    if (!animationsActive) return;
+    refreshArtistImages();
+  }, [animationsActive, topArtistHistory, refreshArtistImages]);
 
-    void Promise.all(
-      artistCandidates.map(
-        async (
-          artist
-        ) => {
-          if (
-            artist.image ||
-            failedArtistArtwork.has(
-              artist.id
-            )
-          ) {
-            return;
-          }
-
-          const image =
-            await ArtistImageService
-              .getArtistImage(
-                artist.name
-              );
-
-          if (
-            cancelled ||
-            !image
-          ) {
-            return;
-          }
-
-          const displayImage =
-            await cacheArtistImage(
-              image
-            );
-
-          if (cancelled) {
-            if (
-              displayImage !==
-              image &&
-              displayImage.startsWith(
-                "blob:"
-              )
-            ) {
-              URL.revokeObjectURL(
-                displayImage
-              );
-            }
-
-            return;
-          }
-
-          if (
-            displayImage.startsWith(
-              "blob:"
-            )
-          ) {
-            artistObjectUrlsRef.current.add(
-              displayImage
-            );
-          }
-
-          setArtistImages(
-            (
-              current
-            ) => ({
-              ...current,
-              [artist.id]:
-                displayImage,
-            })
-          );
-
-          setTopArtistHistory(
-            (
-              current
-            ) => {
-              const next =
-                current.map(
-                  (
-                    historyArtist
-                  ) =>
-                    historyArtist.id ===
-                    artist.id
-                      ? {
-                          ...historyArtist,
-                          imageUrl:
-                            image,
-                        }
-                      : historyArtist
-                );
-
-              saveTopArtistHistory(
-                next
-              );
-
-              return next;
-            }
-          );
-        }
-      )
-    );
-
-    return () => {
-      cancelled = true;
+  useEffect(() => {
+    if (!animationsActive) return;
+    const onOnline = () => {
+      artistRetryRef.current.clear();
+      refreshArtistImages();
     };
-  }, [
-    artistCandidates,
-    failedArtistArtwork,
-  ]);
+    const timer = window.setInterval(refreshArtistImages, ARTIST_IMAGE_RETRY_MS);
+    window.addEventListener("online", onOnline);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("online", onOnline);
+    };
+  }, [animationsActive, refreshArtistImages]);
 
   const handlePlaySong =
     useCallback(
@@ -2053,26 +1477,27 @@ export const Home =
       []
     );
 
-  const handleArtistArtworkError =
-    useCallback(
-      (artistId: string): void => {
-        setFailedArtistArtwork(
-          (current) => {
-            const next =
-              new Set(
-                current
-              );
-
-            next.add(
-              artistId
-            );
-
-            return next;
-          }
-        );
-      },
-      []
-    );
+  const handleArtistArtworkError = useCallback((artistId: string, image: string) => {
+    if (artistImagesRef.current[artistId] !== image) return;
+    delete artistImagesRef.current[artistId];
+    if (image.startsWith("blob:")) {
+      URL.revokeObjectURL(image);
+      artistObjectUrlsRef.current.delete(image);
+    }
+    const source = artistSourceRef.current.get(artistId);
+    const artist = artistHistoryRef.current.find((item) => item.id === artistId);
+    if (artist && navigator.onLine !== false) ArtistImageService.invalidateImage(artist.name, source);
+    if (source && (image.startsWith("blob:") || navigator.onLine !== false) && "caches" in window) {
+      void window.caches.open(TOP_ARTISTS_IMAGE_CACHE)
+        .then((cache) => cache.delete(source)).catch(() => undefined);
+    }
+    artistRetryRef.current.set(artistId, Date.now() + ARTIST_IMAGE_RETRY_MS);
+    setArtistImages((current) => {
+      const next = { ...current };
+      delete next[artistId];
+      return next;
+    });
+  }, []);
 
   const renderRecentSong =
     useCallback(
@@ -2183,17 +1608,19 @@ export const Home =
                 : "ring-white/[0.07]"
             }`}
           >
-            <img
-              src={artist.image}
-              alt=""
-              className="h-full w-full object-cover"
-              loading="lazy"
-              onError={() =>
-                handleArtistArtworkError(
-                  artist.id
-                )
-              }
-            />
+            {artist.image ? (
+              <img
+                src={artist.image}
+                alt=""
+                className="h-full w-full object-cover"
+                loading="lazy"
+                onError={() => handleArtistArtworkError(artist.id, artist.image!)}
+              />
+            ) : (
+              <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-purple-500/20 to-white/[0.03] text-white/70">
+                <UserIcon size={46} />
+              </div>
+            )}
           </div>
 
           <p className="mt-3 truncate text-sm font-bold text-white">
@@ -2367,7 +1794,6 @@ export const Home =
               </h1>
 
               <p className="mt-1 text-sm text-neutral-400">
-                Let the music set your mood
               </p>
             </motion.div>
           ) : null}
@@ -2439,6 +1865,8 @@ export const Home =
         </div>
       ) : (
         <>
+          <HomeWrapped />
+
           <section className="pt-4">
             <div className="flex items-end justify-between px-4">
               <div>
@@ -2463,7 +1891,7 @@ export const Home =
                     renderRecentSong
                   }
                   autoAdvance={
-                    recentlyPlayedAutoScroll
+                    animationsActive && recentlyPlayedAutoScroll
                   }
                 />
               </div>
@@ -2483,16 +1911,16 @@ export const Home =
               </div>
             </div>
 
-            {artistsWithImages.length > 0 ? (
+            {artists.length > 0 ? (
               <div className="mt-3">
                 <MemoThreeDCarousel
-                  items={artistsWithImages}
+                  items={artists}
                   getKey={getArtistKey}
                   renderItem={
                     renderTopArtist
                   }
                   autoAdvance={
-                    topArtistsAutoScroll
+                    animationsActive && topArtistsAutoScroll
                   }
                 />
               </div>
@@ -2513,6 +1941,7 @@ export const Home =
 
             {topSongs.length > 0 ? (
               <MemoContinuousSongRail
+                active={animationsActive}
                 songs={topSongs}
                 currentSong={currentSong}
                 isPlaying={isPlaying}
@@ -2527,107 +1956,109 @@ export const Home =
             )}
           </section>
 
-          <section className="px-4 pb-3 pt-8">
-            <div className="flex items-end justify-between">
-              <div>
-                <h2 className="text-lg font-bold text-white">
-                  On the turntable
-                </h2>
+          {showTurntable ? (
+            <section className="px-4 pb-3 pt-8">
+              <div className="flex items-end justify-between">
+                <div>
+                  <h2 className="text-lg font-bold text-white">
+                    On the turntable
+                  </h2>
 
-              </div>
-            </div>
-
-            {vinylSong ? (
-              <div className="mt-4 overflow-hidden rounded-[28px] border border-white/[0.07] bg-white/[0.035] px-5 py-6 shadow-[0_18px_48px_rgba(0,0,0,0.28)]">
-                <div className="flex flex-col items-center">
-                  <motion.button
-                    type="button"
-                    onClick={
-                      handleVinylPress
-                    }
-                    className="relative flex h-[238px] w-[238px] items-center justify-center rounded-full outline-none active:scale-[0.985]"
-                    aria-label={
-                      vinylIsCurrent &&
-                      isPlaying
-                        ? `Pause ${vinylSong.title}`
-                        : `Play ${vinylSong.title}`
-                    }
-                    whileTap={{
-                      scale: 0.98,
-                    }}
-                  >
-                    <span
-                      className="absolute inset-0 rounded-full shadow-[0_24px_55px_rgba(0,0,0,0.55)]"
-                      style={{
-                        background:
-                          "repeating-radial-gradient(circle at center, #0b0b0b 0px, #0b0b0b 3px, #171717 4px, #0b0b0b 7px)",
-                        animation:
-                          "homeVinylSpin 8s linear infinite",
-                        animationPlayState:
-                          vinylIsCurrent &&
-                          isPlaying
-                            ? "running"
-                            : "paused",
-                        willChange:
-                          "transform",
-                        backfaceVisibility:
-                          "hidden",
-                        WebkitBackfaceVisibility:
-                          "hidden",
-                        contain:
-                          "paint",
-                        isolation:
-                          "isolate",
-                      }}
-                    >
-                      <span className="absolute inset-[8%] rounded-full border border-white/[0.05]" />
-                      <span className="absolute inset-[16%] rounded-full border border-white/[0.045]" />
-                      <span className="absolute inset-[24%] rounded-full border border-white/[0.04]" />
-
-                      <span className="absolute left-1/2 top-1/2 h-[104px] w-[104px] -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-full border-[5px] border-neutral-900 bg-neutral-800 shadow-[0_0_0_1px_rgba(255,255,255,0.08)]">
-                        {vinylSong.albumArt &&
-                        !failedArtwork.has(
-                          vinylSong.id
-                        ) ? (
-                          <img
-                            src={
-                              vinylSong.albumArt
-                            }
-                            alt=""
-                            className="h-full w-full object-cover"
-                            onError={() =>
-                              handleArtworkError(
-                                vinylSong.id
-                              )
-                            }
-                          />
-                        ) : (
-                          <span className="flex h-full w-full items-center justify-center bg-gradient-to-br from-purple-500/35 to-black text-white/85">
-                            <MusicIcon
-                              size={34}
-                            />
-                          </span>
-                        )}
-                      </span>
-
-                    </span>
-                  </motion.button>
-
-                  <div className="mt-5 w-full min-w-0 text-center">
-                    <p className="truncate text-base font-extrabold text-white">
-                      {vinylSong.title ||
-                        "Unknown title"}
-                    </p>
-
-                    <p className="mt-1 truncate text-sm text-white/45">
-                      {vinylSong.artist?.trim() ||
-                        "Unknown artist"}
-                    </p>
-                  </div>
                 </div>
               </div>
-            ) : null}
-          </section>
+
+              {vinylSong ? (
+                <div className="mt-4 overflow-hidden rounded-[28px] border border-white/[0.07] bg-white/[0.035] px-5 py-6 shadow-[0_18px_48px_rgba(0,0,0,0.28)]">
+                  <div className="flex flex-col items-center">
+                    <motion.button
+                      type="button"
+                      onClick={
+                        handleVinylPress
+                      }
+                      className="relative flex h-[238px] w-[238px] items-center justify-center rounded-full outline-none active:scale-[0.985]"
+                      aria-label={
+                        vinylIsCurrent &&
+                        isPlaying
+                          ? `Pause ${vinylSong.title}`
+                          : `Play ${vinylSong.title}`
+                      }
+                      whileTap={{
+                        scale: 0.98,
+                      }}
+                    >
+                      <span
+                        className="absolute inset-0 rounded-full shadow-[0_24px_55px_rgba(0,0,0,0.55)]"
+                        style={{
+                          background:
+                            "repeating-radial-gradient(circle at center, #0b0b0b 0px, #0b0b0b 3px, #171717 4px, #0b0b0b 7px)",
+                          animation:
+                            "homeVinylSpin 8s linear infinite",
+                          animationPlayState:
+                            animationsActive && vinylIsCurrent &&
+                            isPlaying
+                              ? "running"
+                              : "paused",
+                          willChange:
+                            "transform",
+                          backfaceVisibility:
+                            "hidden",
+                          WebkitBackfaceVisibility:
+                            "hidden",
+                          contain:
+                            "paint",
+                          isolation:
+                            "isolate",
+                        }}
+                      >
+                        <span className="absolute inset-[8%] rounded-full border border-white/[0.05]" />
+                        <span className="absolute inset-[16%] rounded-full border border-white/[0.045]" />
+                        <span className="absolute inset-[24%] rounded-full border border-white/[0.04]" />
+
+                        <span className="absolute left-1/2 top-1/2 h-[104px] w-[104px] -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-full border-[5px] border-neutral-900 bg-neutral-800 shadow-[0_0_0_1px_rgba(255,255,255,0.08)]">
+                          {vinylSong.albumArt &&
+                          !failedArtwork.has(
+                            vinylSong.id
+                          ) ? (
+                            <img
+                              src={
+                                vinylSong.albumArt
+                              }
+                              alt=""
+                              className="h-full w-full object-cover"
+                              onError={() =>
+                                handleArtworkError(
+                                  vinylSong.id
+                                )
+                              }
+                            />
+                          ) : (
+                            <span className="flex h-full w-full items-center justify-center bg-gradient-to-br from-purple-500/35 to-black text-white/85">
+                              <MusicIcon
+                                size={34}
+                              />
+                            </span>
+                          )}
+                        </span>
+
+                      </span>
+                    </motion.button>
+
+                    <div className="mt-5 w-full min-w-0 text-center">
+                      <p className="truncate text-base font-extrabold text-white">
+                        {vinylSong.title ||
+                          "Unknown title"}
+                      </p>
+
+                      <p className="mt-1 truncate text-sm text-white/45">
+                        {vinylSong.artist?.trim() ||
+                          "Unknown artist"}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              ) : null}
+            </section>
+          ) : null}
         </>
       )}
 
