@@ -13,6 +13,8 @@ import {
   UserIcon,
 } from "lucide-react";
 
+import { ProfileWrapped } from "../wrapped/Integration";
+
 import {
   useProfile,
 } from "../context/ProfileContext";
@@ -155,6 +157,8 @@ export function ProfileMenu({
               </div>
 
               <div className="space-y-1">
+                <ProfileWrapped onOpen={onClose} />
+
                 <button
                   type="button"
                   onClick={
