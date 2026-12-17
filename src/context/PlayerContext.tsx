@@ -24,6 +24,161 @@ import cloudMusicService, {
   type CloudSong,
 } from "../services/CloudMusicService";
 
+export interface ArtistHistoryItem {
+  id: string;
+  name: string;
+  imageUrl?: string;
+}
+
+const TOP_ARTISTS_HISTORY_KEY =
+  "audio-beat-home-top-artists-history";
+
+const MAX_TOP_ARTISTS = 10;
+
+function normaliseArtistName(
+  rawName:
+    | string
+    | undefined
+    | null
+): {
+  id: string;
+  name: string;
+} | null {
+  const name =
+    rawName
+      ?.trim()
+      .replace(
+        /\s+/g,
+        " "
+      ) ?? "";
+
+  const id =
+    name.toLocaleLowerCase();
+
+  if (
+    !name ||
+    id === "unknown artist" ||
+    id === "<unknown>" ||
+    id === "various artists"
+  ) {
+    return null;
+  }
+
+  return {
+    id,
+    name,
+  };
+}
+
+function loadTopArtistHistory():
+  ArtistHistoryItem[] {
+  try {
+    const saved =
+      window.localStorage.getItem(
+        TOP_ARTISTS_HISTORY_KEY
+      );
+
+    if (!saved) {
+      return [];
+    }
+
+    const parsed: unknown =
+      JSON.parse(saved);
+
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+
+    const seen =
+      new Set<string>();
+
+    return parsed
+      .filter(
+        (
+          value
+        ): value is
+          ArtistHistoryItem =>
+          typeof value ===
+            "object" &&
+          value !== null &&
+          "id" in value &&
+          typeof value.id ===
+            "string" &&
+          "name" in value &&
+          typeof value.name ===
+            "string"
+      )
+      .map(
+        (
+          artist
+        ) => ({
+          id:
+            artist.id
+              .trim()
+              .toLocaleLowerCase(),
+          name:
+            artist.name
+              .trim()
+              .replace(
+                /\s+/g,
+                " "
+              ),
+          imageUrl:
+            typeof artist.imageUrl ===
+              "string" &&
+            artist.imageUrl.trim()
+              ? artist.imageUrl
+              : undefined,
+        })
+      )
+      .filter(
+        (
+          artist
+        ) => {
+          if (
+            !artist.id ||
+            !artist.name ||
+            seen.has(
+              artist.id
+            )
+          ) {
+            return false;
+          }
+
+          seen.add(
+            artist.id
+          );
+
+          return true;
+        }
+      )
+      .slice(
+        0,
+        MAX_TOP_ARTISTS
+      );
+  } catch {
+    return [];
+  }
+}
+
+function saveTopArtistHistory(
+  artists: ArtistHistoryItem[]
+): void {
+  try {
+    window.localStorage.setItem(
+      TOP_ARTISTS_HISTORY_KEY,
+      JSON.stringify(
+        artists.slice(
+          0,
+          MAX_TOP_ARTISTS
+        )
+      )
+    );
+  } catch {
+    // Ignore unavailable/full localStorage.
+  }
+}
+
 interface NativeListenerHandle {
   remove: () => Promise<void>;
 }
@@ -53,6 +208,7 @@ interface PlayerContextValue {
   // Home-tab playback statistics
   recentlyPlayedIds: string[];
   playCounts: Record<string, number>;
+  topArtistHistory: ArtistHistoryItem[];
 
   // Now-playing screen
   isPlayerOpen: boolean;
@@ -374,10 +530,10 @@ function loadPlayCounts():
   }
 }
 
-const PlayerContext =
-  createContext<
-    PlayerContextValue | null
-  >(null);
+type PlayerStateValue = Omit<PlayerContextValue, "progress">;
+
+const PlayerContext = createContext<PlayerStateValue | null>(null);
+const PlayerProgressContext = createContext<number | null>(null);
 
 function cloudSongToSong(
   cloudSong: CloudSong
@@ -467,10 +623,12 @@ export function PlayerProvider({
     false
   );
 
-  const [
-    progress,
-    setProgress,
-  ] = useState<number>(0);
+  const [progress, setProgressState] = useState<number>(0);
+  const progressRef = useRef(0);
+  const setProgress = useCallback((value: number): void => {
+    progressRef.current = value;
+    setProgressState(value);
+  }, []);
 
   const [
     queue,
@@ -490,6 +648,9 @@ export function PlayerProvider({
   ] = useState<
     Record<string, number>
   >(loadPlayCounts);
+
+  const [topArtistHistory, setTopArtistHistory] =
+    useState<ArtistHistoryItem[]>(loadTopArtistHistory);
 
   const [
     isPlayerOpen,
@@ -733,6 +894,40 @@ export function PlayerProvider({
     songs,
   ]);
 
+  useEffect(() => {
+    saveTopArtistHistory(topArtistHistory);
+  }, [topArtistHistory]);
+
+  // Recover missing legacy entries without reordering established history.
+  useEffect(() => {
+    if (isLoadingSongs || songs.length === 0) return;
+    setTopArtistHistory((current) => {
+      if (current.length >= MAX_TOP_ARTISTS) return current;
+      const next = [...current];
+      const seen = new Set(next.map((artist) => artist.id));
+      const byId = new Map(songs.map((song) => [song.id, song]));
+      const add = (song: Song | undefined) => {
+        const artist = normaliseArtistName(song?.artist);
+        if (!artist || seen.has(artist.id) || next.length >= MAX_TOP_ARTISTS) return;
+        seen.add(artist.id);
+        next.push(artist);
+      };
+      recentlyPlayedIds.forEach((id) => add(byId.get(id)));
+      const totals = new Map<string, { song: Song; count: number }>();
+      for (const song of songs) {
+        // A stored zero can mean the intentional counter cycle wrapped.
+        if (!Object.prototype.hasOwnProperty.call(playCounts, song.id)) continue;
+        const artist = normaliseArtistName(song.artist);
+        if (!artist) continue;
+        const previous = totals.get(artist.id);
+        totals.set(artist.id, { song, count: (previous?.count ?? 0) + playCounts[song.id] });
+      }
+      [...totals.values()].sort((a, b) => b.count - a.count)
+        .forEach(({ song }) => add(song));
+      return next.length === current.length ? current : next;
+    });
+  }, [isLoadingSongs, songs, recentlyPlayedIds, playCounts]);
+
   const recordSongPlayback =
     useCallback(
       (
@@ -742,6 +937,20 @@ export function PlayerProvider({
          * Keep only the latest
          * ten unique songs.
          */
+        const artist = normaliseArtistName(
+          songsRef.current.find((song) => song.id === songId)?.artist
+        );
+        if (artist) {
+          setTopArtistHistory((previous) => {
+            if (previous[0]?.id === artist.id) return previous;
+            const existing = previous.find((item) => item.id === artist.id);
+            return [
+              { ...artist, imageUrl: existing?.imageUrl },
+              ...previous.filter((item) => item.id !== artist.id),
+            ].slice(0, MAX_TOP_ARTISTS);
+          });
+        }
+
         setRecentlyPlayedIds(
           (
             previousIds:
@@ -811,45 +1020,19 @@ export function PlayerProvider({
           return;
         }
 
-        setSongs(
-          (
-            existingSongs:
-              Song[]
-          ) =>
-            existingSongs.map(
-              (
-                song:
-                  Song
-              ) =>
-                song.id ===
-                songId
-                  ? {
-                      ...song,
-                      duration,
-                    }
-                  : song
-            )
-        );
-
-        setCurrentSong(
-          (
-            song:
-              Song | null
-          ) => {
-            if (
-              !song ||
-              song.id !==
-                songId
-            ) {
-              return song;
-            }
-
-            return {
-              ...song,
-              duration,
-            };
-          }
-        );
+        // Most progress events report the same duration. Preserve identity
+        // so catalogue consumers and Android Auto do not update unnecessarily.
+        setSongs((existingSongs) => {
+          const existing = existingSongs.find((song) => song.id === songId);
+          if (!existing || existing.duration === duration) return existingSongs;
+          return existingSongs.map((song) =>
+            song.id === songId ? { ...song, duration } : song
+          );
+        });
+        setCurrentSong((song) => {
+          if (!song || song.id !== songId || song.duration === duration) return song;
+          return { ...song, duration };
+        });
       },
       []
     );
@@ -1327,74 +1510,9 @@ export function PlayerProvider({
             }
           );
 
-          /*
-           * Remove songs that no longer exist
-           * from stored playback statistics.
-           */
-          const validSongIds =
-            new Set(
-              mergedSongs.map(
-                (
-                  song:
-                    Song
-                ) =>
-                  song.id
-              )
-            );
-
-          setRecentlyPlayedIds(
-            (
-              previousIds:
-                string[]
-            ) =>
-              previousIds.filter(
-                (
-                  songId:
-                    string
-                ) =>
-                  validSongIds.has(
-                    songId
-                  )
-              )
-          );
-
-          setPlayCounts(
-            (
-              previousCounts:
-                Record<
-                  string,
-                  number
-                >
-            ) => {
-              const nextCounts:
-                Record<
-                  string,
-                  number
-                > = {};
-
-              for (
-                const [
-                  songId,
-                  count,
-                ] of Object.entries(
-                  previousCounts
-                )
-              ) {
-                if (
-                  validSongIds.has(
-                    songId
-                  )
-                ) {
-                  nextCounts[
-                    songId
-                  ] =
-                    count;
-                }
-              }
-
-              return nextCounts;
-            }
-          );
+          // Keep historical playback statistics even if a catalogue source
+          // is temporarily unavailable. Home resolves song IDs against the
+          // current catalogue; artist history is independent of that catalogue.
 
           const activeSong =
             currentSongRef.current;
@@ -2418,7 +2536,7 @@ export function PlayerProvider({
          * when past three seconds.
          */
         if (
-          progress > 3
+          progressRef.current > 3
         ) {
           setProgress(0);
 
@@ -2476,7 +2594,6 @@ export function PlayerProvider({
         getActiveQueue,
         loadAndPlaySong,
         playSongById,
-        progress,
       ]
     );
 
@@ -3223,7 +3340,7 @@ export function PlayerProvider({
 
   const value =
     useMemo<
-      PlayerContextValue
+      PlayerStateValue
     >(
       () => ({
         songs,
@@ -3232,7 +3349,6 @@ export function PlayerProvider({
 
         currentSong,
         isPlaying,
-        progress,
         queue,
 
         playSong,
@@ -3243,6 +3359,7 @@ export function PlayerProvider({
 
         recentlyPlayedIds,
         playCounts,
+        topArtistHistory,
 
         isPlayerOpen,
         openPlayer,
@@ -3289,7 +3406,6 @@ export function PlayerProvider({
 
         currentSong,
         isPlaying,
-        progress,
         queue,
 
         playSong,
@@ -3300,6 +3416,7 @@ export function PlayerProvider({
 
         recentlyPlayedIds,
         playCounts,
+        topArtistHistory,
 
         isPlayerOpen,
         openPlayer,
@@ -3341,13 +3458,14 @@ export function PlayerProvider({
     <PlayerContext.Provider
       value={value}
     >
-      {children}
+      <PlayerProgressContext.Provider value={progress}>
+        {children}
+      </PlayerProgressContext.Provider>
     </PlayerContext.Provider>
   );
 }
 
-export function usePlayer():
-  PlayerContextValue {
+export function usePlayerState(): PlayerStateValue {
   const context =
     useContext(
       PlayerContext
@@ -3360,4 +3478,18 @@ export function usePlayer():
   }
 
   return context;
+}
+
+// Backwards-compatible hook: existing playback/lyrics/Wrapped consumers
+// continue receiving progress. Catalogue-only screens use usePlayerState.
+export function usePlaybackProgress(): number {
+  const progress = useContext(PlayerProgressContext);
+  if (progress === null) throw new Error("usePlaybackProgress must be used within PlayerProvider");
+  return progress;
+}
+
+export function usePlayer(): PlayerContextValue {
+  const state = usePlayerState();
+  const progress = usePlaybackProgress();
+  return useMemo(() => ({ ...state, progress }), [state, progress]);
 }
