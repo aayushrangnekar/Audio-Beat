@@ -1,49 +1,89 @@
 # Audio Beat
 
-Audio Beat is a music player application built with React, TypeScript, Capacitor, Kotlin, and Android Media3. It combines local Android music playback with a Cloudinary-backed music catalogue and includes playlists, liked songs, recently played history, top artists, synchronized lyrics, video backgrounds, offline caching, Android Auto support, audio-output detection, and an interactive Music Trivia game (still in development).
+*Sound Without Limits · Feel Every Beat*
 
+Audio Beat brings local Android music and a Cloudinary catalogue into one library. Start an album on your phone, follow the lyrics line by line, or pick up the same queue in Android Auto. Every December, **Audio Beat Wrapped** turns your listening history into a personal story.
 
-## Project Overview
+[Wrapped](#audio-beat-wrapped) · [Player and library](#player-and-library) · [Architecture](#architecture) · [Installation](#installation) · [History setup](#configure-wrapped-history) · [Cloud uploads](#cloud-music-ingestion)
 
-| **Area** | **Details** |
-| :--- | :--- |
-| **App name** | Audio Beat |
-| **Platform** | Android |
-| **Frontend** | React + TypeScript + Vite |
-| **Native layer** | Capacitor + Kotlin |
-| **Playback engine** | Android Media3 / ExoPlayer |
-| **Cloud catalogue** | Cloudinary |
-| **Backend/API** | Netlify Functions |
-| **Lyrics** | LRCLIB |
-| **Artist images** | TheAudioDB |
-| **Android Auto** | **Supported - native media browsing and playback through the car interface** |
-| **Offline support** | Catalogue, artwork, artist images, cloud-audio cache and downloaded video reuse |
+## Audio Beat Wrapped
 
-## Features
+**The first official edition opens on 1 December 2027 at midnight IST.** The year on the story and the two-digit year on the Home card follow the annual cycle automatically.
 
-- **Local Android music playback**
-- **Cloudinary-backed music catalogue**
-- **Background playback using Android Media3**
-- Native media controls and playback notification
-- **Android Auto media browsing and playback**
-- Recently Played
-- Most Played
-- Top Artists
-- Liked Songs
-- User-created playlists
-- Album browsing
-- Search
-- **Synced lyrics through LRCLIB**
-- **Artist images through TheAudioDB**
-- Album artwork support
-- Optional song video background canvas
-- Bluetooth / audio-output detection
-- **Offline catalogue and artwork support**
-- **Cloud audio & video caching**
-- **Music Trivia based on songs in the Cloudinary catalogue**
-- Smooth animated UI using Framer Motion
+| Period in India (UTC+05:30) | What happens |
+| --- | --- |
+| 1 January through 30 November | Plays qualify once you listen for at least 30 seconds. The playback start time determines the recording window. |
+| 1 December at 12:00 AM | Wrapped opens on Home above Recently Played. December plays are excluded from the recap. |
+| Through 31 December | Finish the story to move it to the profile menu below Music Trivia. You can replay it throughout December. |
+| 1 January of the next year | The previous card disappears and a new recording period begins. |
 
----
+The 2026 test period is excluded. Closing the story early leaves it on Home. **Done** and **Replay** on the final artist card both count as completion.
+
+### Inside the story
+
+Swipe up to advance or down to revisit a slide.
+
+1. **First play** opens with the first qualifying song of the year and when you played it. A random excerpt plays when the track is available.
+2. **Minutes listened** adds up eligible listening time. Your most-played song continues across the tally and minutes slides.
+3. **Listening age** uses the average release year of the tracks you played, weighted by play count. It describes your music taste.
+4. **Top songs** ranks up to five tracks by plays and shows the leading track for each month with listening activity.
+5. **Top artists** shows how many artists you heard. Rip open the card pack to count down to your number one. Each card includes listening minutes and the artist’s most-played track. Album artwork fills in when an artist photo is unavailable.
+
+### How listening history syncs
+
+The app queues eligible plays locally and sends up to 100 records per request to a Netlify Function. Each record includes a play ID, song metadata, start time, listening duration and completion flag. Audio files stay in their original location.
+
+Netlify Blobs stores annual batches under `history/<year>/<digest>` and story completion separately under `status/<year>`. Identical batch retries reuse the same key. When loading a recap, the app merges server records with pending local plays by ID and keeps the longest listening time for each play.
+
+An offline play can sync later if its start time qualifies. Opening the recap requires a successful history read. Clearing app storage before sync can discard pending plays.
+
+## Player and library
+
+The launch screen pairs a centred ♫ mark with a short water ripple. The four main tabs are Home, Search, Albums and Library. Opening Settings & Privacy hides the bottom navigation until you return.
+
+| Screen | What you can do |
+| --- | --- |
+| Home | Revisit Recently Played, Most Played and Top Artists. Use Settings & Privacy to hide the rotating vinyl or control automatic scrolling for artists and recent tracks. |
+| Search | Find tracks across the combined catalogue and jump through alphabetical sections. |
+| Albums | Tap or drag along the alphabetical index. Open an album to play its tracks, then go back to your previous scroll position. Tracks with the same album name appear together. |
+| Library | Manage liked songs, playlists and local music. |
+| Now Playing | Seek, like a track, check the connected audio output and open full lyrics. A thin highlight travels along the progress bar while audio buffers. |
+
+The mini player keeps playback controls close while you browse. Both player views pick up colours from the album cover. Long titles and artist names scroll when they exceed the available width.
+
+### Video backgrounds
+
+Swipe left on the artwork to open the video panel and right to return to the cover. Cloud tracks offer this gesture when the catalogue includes a video. Local tracks have manual video controls. Downloaded videos can be reused on later plays.
+
+### Lyrics
+
+A compact card shows the opening lines in muted text. The preview stays still as playback advances. When lyrics are disabled, loading or unavailable, the card and its button stay hidden.
+
+Tap **Show lyrics** to follow the active line, tap a line to seek, or pinch to adjust the text size from 75% to 150%. Manual scrolling pauses automatic scrolling for four seconds. A musical note marks longer instrumental passages.
+
+### Artist images and performance
+
+Home and Wrapped share TheAudioDB lookups. The service matches artist names, combines duplicate requests and spaces out searches. It caches successful image URLs for 30 days and missing results for seven days. Temporary network failures and rate limits trigger a cooldown.
+
+The app separates frequent playback progress updates from screens that only need track information. Lazy artwork loading, asynchronous image decoding and cached catalogue data reduce work while browsing. Tab preloading helps reduce the delay on first opening a screen.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  Local[Android media store] --> Scanner[MusicScannerPlugin] --> Player[PlayerContext]
+  Cloud[Cloudinary] -->|Catalogue metadata| API[Netlify Functions]
+  API -->|Songs and media URLs| Player
+  Player --> UI[React screens]
+  Player -->|Queue and controls| Native[Media3 / ExoPlayer]
+  Cloud -->|Audio stream| Native
+  Native --> Car[Android Auto and system controls]
+  Player -->|Eligible plays| History[ListeningHistoryService]
+  History <-->|History and completion| API
+  API <--> Blobs[Netlify Blobs]
+```
+
+At startup, Audio Beat restores saved preferences and playback state, scans local media, loads the cloud catalogue and syncs the Android Auto library. Both music sources use a shared song model. Media3 receives Android content URIs for local tracks and HTTPS delivery URLs for cloud tracks.
 
 ## Tech Stack
 
@@ -69,9 +109,60 @@ Audio Beat is a music player application built with React, TypeScript, Capacitor
 ### Cloud and external services
 
 - Cloudinary - songs, album artwork and optional song videos
-- Netlify Functions - backend catalogue/API layer
+- Netlify Functions - catalogue and listening-history APIs
+- Netlify Blobs - annual play records and Wrapped completion status
 - LRCLIB - time synchronized lyrics
 - TheAudioDB - artist images
+
+## Installation
+
+Use Node.js and npm for the web UI. For the Android app, install Android Studio, the Android SDK and JDK 21. From the cloned repository, install dependencies and start Vite.
+
+```bash
+npm ci
+npm run dev
+```
+
+The browser is useful for interface development. Test native music scanning, background playback, audio routing and Android Auto with the Android build.
+
+### Configure Wrapped history
+
+> [!WARNING]
+> The current history backend is designed for a single listener. Everyone with the same bearer token can read and add to the same listening history and mark the same recap complete. Vite embeds client configuration in the built app. Keep personal builds private. Before public distribution, use authenticated sessions and separate each listener’s records and completion status on the server.
+
+1. Deploy the history function with `@netlify/blobs` available. Set `AUDIO_BEAT_HISTORY_TOKEN` in the Netlify Functions environment to a random value of at least 32 characters.
+2. Create `.env.local` beside the frontend’s `package.json`. Set the full endpoint and the matching token for your own deployment. The following template is safe to use in `.env.example`.
+
+```env
+VITE_AUDIO_BEAT_HISTORY_BASE=https://your-site.example/api/listening-history
+VITE_AUDIO_BEAT_HISTORY_TOKEN=
+```
+
+3. Restart Vite after changing these values. For Android, rebuild and sync the web assets before installing the new build.
+
+### Build and run on Android
+
+```bash
+npm run build
+npx cap sync android
+npx cap open android
+```
+
+Select a device in Android Studio and run the app. Repeat the build and sync steps after frontend changes.
+
+### History API
+
+The service sends the bearer token in the Authorization header. All actions use `/api/listening-history`. Supply the requested year as a query parameter for every action except `ping`.
+
+| Method | Action | Purpose |
+| --- | --- | --- |
+| GET | `ping` | Check deployment and authentication before the first recording year. |
+| POST | `save` | Validate and store a batch of 1–100 plays. |
+| GET | `read` | Read up to 20 batches. Pass the returned `next` value as `after` for the following page. |
+| GET | `status` | Check whether the story was completed. |
+| POST | `complete` | Record completion once December begins for the requested year. |
+
+The app controls when the story appears. The API permits authenticated reads during the recording period.
 
 ## Android Compatibility and Native Configuration
 
@@ -132,34 +223,6 @@ The application is designed to handle newer Android permission models while reta
 | `android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK` | Newer Android versions | Declares that the foreground service is specifically performing media playback. |
 | `android.permission.POST_NOTIFICATIONS` | Android 13+ / API 33+ | Allows notification-related UI where required by the Android notification permission model. |
 
-#### Runtime permission behaviour
-
-**Not every manifest permission produces a user prompt.**
-
-The important runtime permissions are primarily:
-
-```text
-READ_MEDIA_AUDIO
-READ_EXTERNAL_STORAGE (older Android)
-BLUETOOTH_CONNECT
-POST_NOTIFICATIONS
-```
-
-The app handles Android-version differences so that it does not request a permission that does not exist on that Android release.
-
-For example:
-
-```text
-Android 13+
-    → READ_MEDIA_AUDIO
-
-Android 12L and below
-    → READ_EXTERNAL_STORAGE where required
-
-Android 12+
-    → BLUETOOTH_CONNECT for Bluetooth device information
-```
-
 The audio-output plugin checks the Android version before requesting Bluetooth permission.
 
 Audio Beat does **not** require microphone access to play music and does not need permissions such as camera, contacts or location for its normal music-player functionality.
@@ -195,231 +258,11 @@ Their responsibilities are approximately:
 
 ---
 
-### Media3 playback architecture
+### Playback and offline storage
 
-**Audio Beat uses Android Media3 rather than playing the main music queue through an HTML `<audio>` element.**
+The native service handles audio focus, background playback, notification and lock-screen controls. Playback pauses when an output disconnects and Android signals that audio would move to the speaker. The selected queue determines what Next and Previous play.
 
-```text
-React UI
-   ↓
-PlayerContext
-   ↓
-AudioPlayer TypeScript bridge
-   ↓
-AudioPlayerPlugin.kt
-   ↓
-MediaController
-   ↓
-MusicPlaybackService
-   ↓
-Media3 / ExoPlayer
-```
-
-This architecture provides:
-
-- playback when the React WebView is not in the foreground;
-- lock-screen/media notification controls;
-- Next / Previous support;
-- media-session integration;
-- Android Auto compatibility;
-- Android audio-focus handling;
-- pause-on-headphone/Bluetooth-disconnect behaviour.
-
-The player uses media/music audio attributes and handles the Android "audio becoming noisy" event.
-
----
-
-### Native Cloudinary audio cache
-
-The native playback service maintains a persistent Media3 cache for Cloudinary-delivered audio.
-
-Current configured maximum:
-
-```text
-500 MB
-```
-
-Cache directory:
-
-```text
-cloudinary_audio_cache
-```
-
-Cloud-delivered media is routed through the Media3 cache while local/content/file media continues through the normal local data-source path.
-
-This avoids copying local songs into the Cloudinary cache and allows previously streamed cloud audio to be reused when available.
-
----
-
-## Why Netlify Is Connected
-
-**Netlify is not just used for hosting. It acts as the backend/API security boundary between the Audio Beat client and Cloudinary's administrative API.**
-
-### The problem with connecting the app directly to Cloudinary administration
-
-**The Android/React application must never contain privileged credentials such as:**
-
-```text
-CLOUDINARY_API_SECRET
-private Cloudinary management credentials
-server-side access tokens
-```
-
-Anything bundled into a React/Capacitor application can ultimately be inspected on a user's device.
-
-Therefore this architecture would be unsafe:
-
-```text
-Android app
-    ↓
-Cloudinary Admin API
-    ↓
-API secret embedded inside app
-```
-
-Audio Beat instead uses:
-
-```text
-Android / React client
-        ↓
-Netlify backend
-        ↓
-Cloudinary administrative API
-```
-
-**The Netlify environment stores the private Cloudinary credentials. The mobile app never receives those credentials.**
-
----
-
-### Netlify responsibilities
-
-The backend is responsible for tasks such as:
-
-1. authenticating server-side requests to Cloudinary using environment variables;
-2. reading resources from the Audio Beat Cloudinary song folder;
-3. converting raw Cloudinary resources/context metadata into clean application JSON;
-4. exposing catalogue/search/album endpoints to the mobile client;
-5. optionally caching catalogue results to reduce repeated Cloudinary administrative API calls;
-6. returning secure media-delivery URLs that the app can stream directly.
-
-The app-facing catalogue service uses endpoints such as:
-
-```text
-GET /api/songs
-GET /api/search?q=<query>
-GET /api/albums
-```
-
-A simplified request looks like:
-
-```text
-Audio Beat
-    ↓
-GET /api/songs
-    ↓
-Netlify
-    ↓
-Cloudinary catalogue lookup
-    ↓
-Normalized JSON
-    ↓
-Audio Beat PlayerContext
-```
-
----
-
-### Why the media does not stream through Netlify
-
-**Netlify primarily supplies catalogue metadata and safe delivery URLs.**
-
-After the backend returns a Cloudinary delivery URL, the Android Media3 player can stream the media directly from Cloudinary:
-
-```text
-1. App requests catalogue from Netlify
-2. Netlify reads Cloudinary metadata
-3. Netlify returns song JSON + secure delivery URL
-4. Media3 requests the media from Cloudinary
-```
-
-Therefore large audio files do not need to be proxied through the Netlify function for normal playback.
-
-This reduces:
-
-- backend bandwidth;
-- serverless execution time;
-- unnecessary latency.
-
----
-
-### Backend security model
-
-Private backend values should be configured in Netlify environment variables, for example:
-
-```env
-CLOUDINARY_CLOUD_NAME=...
-CLOUDINARY_API_KEY=...
-CLOUDINARY_API_SECRET=...
-CLOUDINARY_SONG_FOLDER=audio-beat/songs
-```
-
-The repository should contain only the variable names or placeholders — never their production values.
-
-The frontend may contain or receive public delivery URLs because those URLs are required for playback. A delivery URL is not equivalent to a Cloudinary administrative API secret.
-
----
-
-### Uploading is intentionally separate from the public app API
-
-**The normal mobile application does not expose a public `upload song` API endpoint.**
-
-Song administration is performed through:
-
-```text
-ingest-song.mjs
-```
-
-on a trusted development/admin machine.
-
-This separation is intentional:
-
-```text
-Trusted developer machine
-        ↓
-ingest-song.mjs
-        ↓
-Local .env credentials
-        ↓
-Cloudinary upload
-```
-
-while ordinary app users follow:
-
-```text
-Audio Beat
-    ↓
-Netlify read/catalogue API
-    ↓
-Cloudinary
-```
-
-This prevents a public mobile client from receiving upload/admin credentials.
-
----
-
-## External Service Architecture
-
-Audio Beat uses different external services for clearly separated responsibilities.
-
-| **Service** | **Purpose** | **Credential exposure** |
-| :--- | :--- | :--- |
-| Cloudinary | Stores cloud songs, album artwork and optional videos; provides delivery URLs | Admin credentials remain server-side/local-admin only |
-| Netlify | Hosts the backend catalogue/API boundary | Private variables stored in Netlify environment |
-| LRCLIB | Provides synchronized/plain lyrics | Called only for lyric retrieval |
-| TheAudioDB | Provides artist imagery | Used by the artist-image service |
-| Android Media3 | Native playback/session/cache layer | No external API credential |
-| Capacitor | Bridge between React/TypeScript and Android/Kotlin | No external API credential |
-
----
+Media3 caches up to **500 MB** of cloud audio in `cloudinary_audio_cache`. Offline playback depends on which portions remain cached. Local songs play directly from the device.
 
 ## Data and Persistence Overview
 
@@ -440,144 +283,16 @@ Audio Beat stores different information in the appropriate layer.
 | Cached Top Artist images | Local browser/WebView cache |
 | Android Auto browse library snapshot | Native Android persistent storage |
 | User profile name/settings | Local application storage |
-
-No private Cloudinary administration secret is required in `PlayerContext`, the React UI, or the APK's frontend bundle.
-
-
----
-
-
-## Architecture at a Glance
-
-```text
-                    ┌────────────────────────────────────┐
-                    │            Audio Beat              │
-                    │      React + TypeScript UI         │
-                    └──────────────────┬─────────────────┘
-                                       │
-                               Capacitor bridge
-                                       │
-                 ┌─────────────────────┴─────────────────────┐
-                 │                                           │
-                 ▼                                           ▼
-       Native Android layer                          Cloud services
-     Kotlin + Media3/ExoPlayer                    Netlify + Cloudinary
-                 │                                           │
-                 ├─ Local media scan                          ├─ Catalogue API
-                 ├─ Background playback                      ├─ Search / albums
-                 ├─ Audio-output detection                   └─ Media delivery URLs
-                 ├─ Offline audio cache
-                 └─ Android Auto
-```
-
-## How Audio Beat Works
-
-**Audio Beat supports two music sources:**
-
-1. songs stored locally on the Android device;
-2. songs stored in the application's Cloudinary catalogue.
-
-Both are converted into the same application song model and exposed through `PlayerContext`.
-
-### Application flow
-
-```text
-                    ┌───────────────────────────┐
-                    │       Audio Beat App      │
-                    └─────────────┬─────────────┘
-                                  │
-                   ┌──────────────┴──────────────┐
-                   │                             │
-                   ▼                             ▼
-          Local Android music            Cloud music catalogue
-                   │                             │
-          MusicScanner plugin                    │
-                   │                      Netlify API
-                   │                             │
-                   │                       Cloudinary
-                   │                             │
-                   └──────────────┬──────────────┘
-                                  │
-                                  ▼
-                          PlayerContext
-                                  │
-             ┌────────────────────┼────────────────────┐
-             │                    │                    │
-             ▼                    ▼                    ▼
-        React UI             Media3 player       App features
-                                                   │
-                                   ┌───────────────┼───────────────┐
-                                   │               │               │
-                                   ▼               ▼               ▼
-                                Lyrics        Android Auto     Music Trivia
-```
-
-### Startup flow
-
-**When the app starts:**
-
-1. the React application initializes the player and profile providers;
-2. local Android songs are discovered through the native music scanner;
-3. the Cloudinary catalogue is requested through the backend API;
-4. local and cloud songs are converted into the application's shared `Song` format;
-5. `PlayerContext` exposes songs, queue, playback state, playlists, liked songs, recently played history and play statistics;
-6. persisted application state is restored;
-7. cached catalogue/artwork can be used when the network is unavailable;
-8. Android Auto library data is synchronized to native storage.
+| Pending Wrapped plays and completion updates | WebView local storage until sync |
+| Synced annual history and completion | Netlify Blobs |
 
 ---
 
-## Playback Flow
+## Cloud catalogue
 
-**When a song is selected:**
+Netlify Functions use server-side Cloudinary credentials to look up resources and return song metadata and delivery URLs. Media3 streams audio directly from Cloudinary. The catalogue routes include `GET /api/songs`, `GET /api/search?q=<query>` and `GET /api/albums`.
 
-```text
-User selects song
-      ↓
-PlayerContext
-      ↓
-Native AudioPlayer Capacitor plugin
-      ↓
-Android Media3 / ExoPlayer
-      ↓
-MediaSession
-      ↓
-Playback + notification + lock-screen controls + Android Auto
-```
-
-For Cloudinary songs, the HTTPS media URL is sent to Media3.
-
-For local songs, the Android `content://` URI is used directly.
-
-The active queue is also passed to the native player so Next and Previous remain consistent with the section or playlist the user selected.
-
----
-
-## Offline Behaviour and Caching
-
-**Audio Beat uses multiple persistence layers.**
-
-### Cloud catalogue
-
-The latest available cloud catalogue is stored locally so the app can restore known cloud songs when the backend is unavailable.
-
-### Album artwork
-
-Cloud album artwork is cached locally and can be restored offline.
-
-### Cloud audio
-
-Cloudinary audio played through Media3 is stored in the application's persistent audio cache. Already-cached media can continue to be used offline.
-
-### Top Artists
-
-Top Artists history is persisted locally and previously fetched artist artwork is cached so it can be restored during offline startup.
-
-### Video backgrounds
-
-Downloaded song videos are stored locally and reused when the same linked video is needed again.
-
----
+Configure the Cloudinary variables listed below in the catalogue backend. Keep uploads on a trusted development machine.
 
 ## Cloud Music Ingestion
 
@@ -852,50 +567,9 @@ The backend catalogue may cache its response briefly, so a newly uploaded song m
 
 ---
 
-## Local Music
-
-Local Android songs follow this flow:
-
-```text
-Android media storage
-      ↓
-MusicScannerPlugin
-      ↓
-PlayerContext
-      ↓
-React UI
-      ↓
-AudioPlayerPlugin
-      ↓
-Media3
-```
-
-**Local songs do not need to be uploaded to Cloudinary.**
-
----
-
-## Lyrics
-
-**Audio Beat uses LRCLIB for lyrics.**
-
-When lyrics are requested, the application uses the current song metadata to search for:
-
-- synchronized timestamped lyrics;
-- plain lyrics when synchronized lyrics are unavailable.
-
----
-
-## Artist Images
-
-**Top Artist images are obtained through TheAudioDB.**
-
-Successful artist images are cached so previously loaded Top Artist artwork can still be restored when the app starts offline.
-
----
-
 ## Music Trivia
 
-Music Trivia generates questions from the Cloudinary catalogue.
+Music Trivia is in development. It generates questions from the Cloudinary catalogue.
 
 The game contains:
 
@@ -951,86 +625,6 @@ According to the official Android documentation, Android Auto provides a driver-
 
 ---
 
-## Installation
-
-### Requirements
-
-For web development:
-
-- Node.js
-- npm
-
-For Android development:
-
-- Android Studio
-- Android SDK
-- a Java/JDK version compatible with the Android project
-- Capacitor project dependencies
-
-Clone the repository:
-
-```bash
-git clone <your-repository-url>
-cd audio-beat
-```
-
-Install dependencies:
-
-```bash
-npm install
-```
-
----
-
-## Running the Web App
-
-Start the Vite development server:
-
-```bash
-npm run dev
-```
-
----
-
-## Building the Web App
-
-Create the production build:
-
-```bash
-npm run build
-```
-
----
-
-## Running the Android App
-
-After changing React / TypeScript code:
-
-```bash
-npm run build
-npx cap sync android
-```
-
-Then open Android Studio:
-
-```bash
-npx cap open android
-```
-
-Typical development cycle:
-
-```text
-Edit React / TypeScript
-        ↓
-npm run build
-        ↓
-npx cap sync android
-        ↓
-Build / Run from Android Studio
-```
-
----
-
 ## Important Project Directories
 
 ```text
@@ -1047,7 +641,13 @@ audio-beat/
 │   ├── plugins/
 │   ├── services/
 │   ├── types/
-│   └── utils/
+│   ├── utils/
+│   └── wrapped/
+│       ├── Integration.tsx
+│       ├── WrappedSchedule.ts
+│       ├── ListeningHistoryService.ts
+│       ├── WrappedStories/
+│       └── shared/wrapped/
 │
 ├── ingest-song.mjs
 ├── package.json
@@ -1059,46 +659,16 @@ audio-beat/
 
 ---
 
-## Main Application Areas
+### Wrapped source guide
 
-## `src/components`
-
-Reusable UI and full-screen components such as Now Playing, Settings, Profile and Music Trivia.
-
-## `src/context`
-
-Shared application state.
-
-`PlayerContext` coordinates the song catalogue, current song, playback state, queue, recently played songs, play counts, playlists, liked songs and native playback integration.
-
-## `src/pages`
-
-Main screens such as:
-
-- Home
-- Search
-- Albums
-- Library
-- Local Files
-
-## `src/services`
-
-Services for tasks such as:
-
-- cloud catalogue access
-- lyrics
-- artist images
-- music scanning
-
-## `src/plugins`
-
-TypeScript bridges to native Capacitor plugins.
-
-## `android`
-
-Native Android code including Media3 playback, local media integration, audio-output handling and Android Auto support.
-
----
+| File under `src/wrapped/` | Responsibility |
+| --- | --- |
+| `Integration.tsx` | Connects playback tracking, story availability and completion to the app. |
+| `WrappedSchedule.ts` | Defines the first supported year and recording window in IST. |
+| `ListeningHistoryService.ts` | Queues plays, syncs pending records and merges annual history. |
+| `shared/wrapped/data.ts` | Calculates statistics and matches historical plays to library tracks. |
+| `shared/wrapped/useStoryAudio.ts` | Handles excerpts, transitions and audio cleanup. |
+| `WrappedStories/index.tsx` | Controls slide order, artist cards, replay and completion. |
 
 ## Environment Variables and Repository Security
 
@@ -1132,6 +702,8 @@ android/.gradle/
 android/build/
 android/app/build/
 android/local.properties
+android/app/src/main/assets/public/
+.netlify/
 
 *.jks
 *.keystore
@@ -1142,134 +714,15 @@ keystore.properties
 *.aab
 ```
 
-### Safe `.env.example`
+### Before publishing
 
-A public example file may contain placeholder values:
-
-```env
-CLOUDINARY_CLOUD_NAME=your_cloud_name
-CLOUDINARY_API_KEY=your_api_key
-CLOUDINARY_API_SECRET=your_api_secret
-CLOUDINARY_SONG_FOLDER=audio-beat/songs
-```
-
-Never place real credentials in `.env.example`.
-
----
-
-## API URLs vs API Secrets
-
-**A frontend or mobile application cannot truly hide an endpoint that it calls at runtime.**
-
-A public backend URL is normally configuration, not a secret.
-
-Credentials that authorize privileged Cloudinary operations are different and must remain private.
-
-The intended architecture is:
-
-```text
-React / Android app
-        ↓
-Public backend endpoint
-        ↓
-Backend environment variables
-        ↓
-Cloudinary administration API
-```
-
-Cloudinary administrative credentials should remain in the backend or local ingestion environment and must never be bundled into the React app.
-
----
-
-## Before Publishing to GitHub
-
-Search the repository for sensitive values.
-
-PowerShell:
-
-```powershell
-Get-ChildItem -Recurse -File |
-Select-String -Pattern "api[_-]?key|secret|password|token|authorization|bearer|private[_-]?key|client[_-]?secret"
-```
-
-Also verify that no generator/template references remain:
-
-```powershell
-Get-ChildItem -Recurse -File |
-Select-String -Pattern "magicpatterns|Magic Patterns|magic-patterns"
-```
-
-Review every result manually.
-
-Then check what Git will commit:
+Review staged files locally. Keep generated web assets, APKs, signing keys, real environment files and personal listening exports out of the repository. If a credential has already been shared, rotate it.
 
 ```bash
-git status
+git status --short
+git diff --cached --stat
+git diff --cached
 ```
-
-Confirm that `.env`, signing files, keystores, credentials and generated build output are not staged.
-
----
-
-## GitHub Setup
-
-Initialize the repository:
-
-```bash
-git init
-```
-
-Add files:
-
-```bash
-git add .
-```
-
-Review:
-
-```bash
-git status
-```
-
-Create the initial commit:
-
-```bash
-git commit -m "Initial Audio Beat project"
-```
-
-Add the GitHub remote:
-
-```bash
-git remote add origin <your-github-repository-url>
-```
-
-Push:
-
-```bash
-git branch -M main
-git push -u origin main
-```
-
----
-
-## Portfolio Suggestions
-
-Useful screenshots for this README include:
-
-- Home
-- Now Playing
-- Synced Lyrics
-- Albums
-- Library / playlists
-- Local Files
-- Android Auto
-- Music Trivia
-- Settings
-
-A short screen recording or GIF showing playback, lyrics, car integration and Music Trivia can also help visitors understand the project quickly.
-
----
-
 
 ## References and Official Documentation
 
@@ -1286,32 +739,14 @@ The following official resources were used as technical references while develop
 | **Cloudinary Upload API** | Media upload and asset-management reference used by the ingestion workflow | [Cloudinary Upload API](https://cloudinary.com/documentation/image_upload_api_reference) |
 | **Netlify Functions** | Backend/API layer between the mobile client and Cloudinary administration APIs | [Netlify Functions](https://docs.netlify.com/build/functions/overview/) |
 | **Netlify Environment Variables** | Server-side storage of API credentials and deployment configuration | [Netlify environment variables](https://docs.netlify.com/build/functions/environment-variables/) |
+| **Netlify Blobs** | Listening history and completion | [Netlify Blobs](https://docs.netlify.com/build/data-and-storage/netlify-blobs/) |
+| **Vite environment variables** | Client build configuration | [Environment variables and modes](https://vite.dev/guide/env-and-mode) |
 | **LRCLIB** | Synced and plain lyric retrieval | [LRCLIB API Documentation](https://lrclib.net/docs) |
 | **TheAudioDB** | Artist-image lookup for the Top Artists experience | [TheAudioDB Music API](https://www.theaudiodb.com/free_music_api) |
 | **Capacitor** | Bridge between the React/TypeScript application and native Android/Kotlin functionality | [Capacitor Documentation](https://capacitorjs.com/docs) |
 | **React** | Frontend component architecture and application UI | [React Documentation](https://react.dev/) |
 | **TypeScript** | Typed frontend/application development | [TypeScript Documentation](https://www.typescriptlang.org/docs/) |
 | **Vite** | Frontend development server and production build tooling | [Vite Documentation](https://vite.dev/guide/) |
-
-### Android Auto reference
-
-Audio Beat's Android Auto implementation follows the Android media-app model where a media application exposes its content through a media browser/library service and a media session.
-
-Official Android resources:
-
-- **Android Auto overview:** [developer.android.com/training/cars/platforms/android-auto](https://developer.android.com/training/cars/platforms/android-auto)
-- **Add Android Auto support to a media app:** [developer.android.com/training/cars/media/auto](https://developer.android.com/training/cars/media/auto)
-- **Media apps for cars:** [developer.android.com/training/cars/media](https://developer.android.com/training/cars/media)
-- **Media3 session/controller architecture:** [developer.android.com/media/media3/session/connect-to-media-app](https://developer.android.com/media/media3/session/connect-to-media-app)
-
-### API and cloud references
-
-- **LRCLIB API:** [https://lrclib.net/docs](https://lrclib.net/docs)
-- **Cloudinary developer documentation:** [https://cloudinary.com/documentation/](https://cloudinary.com/documentation/)
-- **Cloudinary Upload API:** [https://cloudinary.com/documentation/image_upload_api_reference](https://cloudinary.com/documentation/image_upload_api_reference)
-- **TheAudioDB API:** [https://www.theaudiodb.com/free_music_api](https://www.theaudiodb.com/free_music_api)
-- **Netlify Functions:** [https://docs.netlify.com/build/functions/overview/](https://docs.netlify.com/build/functions/overview/)
-- **Netlify environment variables:** [https://docs.netlify.com/build/functions/environment-variables/](https://docs.netlify.com/build/functions/environment-variables/)
 
 ### Development-assistance reference
 
