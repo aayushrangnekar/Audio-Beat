@@ -335,7 +335,7 @@ CLOUDINARY_SONG_FOLDER=audio-beat/songs
 
 ### Uploading a Song to Cloudinary
 
-### Option 1 — run the script and enter the path when prompted
+### Option 1 - run the script and enter the path when prompted
 
 ```bash
 node ingest-song.mjs
@@ -353,7 +353,7 @@ Example:
 C:\Music\My Song.mp3
 ```
 
-### Option 2 — provide the audio path directly
+### Option 2 - provide the audio path directly
 
 ```bash
 node ingest-song.mjs "C:\Music\My Song.mp3"
@@ -395,7 +395,7 @@ Album art option:
 3. No album art
 ```
 
-### Choice 1 — upload embedded artwork
+### Choice 1 - upload embedded artwork
 
 The embedded image is extracted and uploaded to:
 
@@ -403,7 +403,7 @@ The embedded image is extracted and uploaded to:
 audio-beat/artwork
 ```
 
-### Choice 2 — reuse existing artwork
+### Choice 2 - reuse existing artwork
 
 Paste a secure Cloudinary image URL containing:
 
@@ -419,7 +419,7 @@ and:
 
 This is useful when multiple songs use the same album artwork.
 
-### Choice 3 — no artwork
+### Choice 3 - no artwork
 
 No album-art URL is attached to the song.
 
