@@ -17,8 +17,6 @@ Audio Beat brings local Android music and a Cloudinary catalogue into one librar
 | Through 31 December | Finish the story to move it to the profile menu below Music Trivia. You can replay it throughout December. |
 | 1 January of the next year | The previous card disappears and a new recording period begins. |
 
-The 2026 test period is excluded. Closing the story early leaves it on Home. **Done** and **Replay** on the final artist card both count as completion.
-
 ### Inside the story
 
 Swipe up to advance or down to revisit a slide.
